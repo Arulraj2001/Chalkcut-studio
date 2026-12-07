@@ -1,13 +1,13 @@
 import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
-  Audio,
+  Freeze,
   Img,
   Sequence,
-  Video,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
+import { Audio, Video } from '@remotion/media';
 import type { Clip, Project, Scene, TrackRole } from '../types/project';
 import {
   evaluateAudioVolumeAtTime,
@@ -142,14 +142,15 @@ const VisualClipLayer: React.FC<{
   currentTime: number;
   fps: number;
   assetUrl?: string;
-}> = React.memo(({ clip, currentTime, fps, assetUrl }) => {
+  trackMuted?: boolean;
+  suppressAudio?: boolean;
+}> = React.memo(({ clip, currentTime, fps, assetUrl, trackMuted = false, suppressAudio = false }) => {
   const evaluated = evaluateClipAtTime(clip, currentTime);
   const { crop } = clip.transform;
   const cropClipPath =
     crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0
       ? `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}%)`
       : undefined;
-  const clipPath = evaluated.clipPath ?? cropClipPath;
 
   const filter = buildCssFilter(clip);
   const src = assetUrl || clip.inlineSourceUrl;
@@ -166,7 +167,7 @@ const VisualClipLayer: React.FC<{
     transformOrigin: 'center center',
     opacity: evaluated.opacity,
     filter,
-    clipPath,
+    clipPath: cropClipPath,
     zIndex: VISUAL_TRACK_Z_ORDER[clip.trackId] ?? 15,
     display: 'flex',
     alignItems: 'center',
@@ -174,6 +175,21 @@ const VisualClipLayer: React.FC<{
     boxSizing: 'border-box',
     overflow: clip.type === 'text' || isSketch || hasFrameDecor ? 'visible' : 'hidden',
   };
+
+  const innerWipeStyle: React.CSSProperties | undefined = evaluated.clipPath
+    ? {
+        width: '100%',
+        height: '100%',
+        clipPath: evaluated.clipPath,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        position: 'relative',
+      }
+    : undefined;
+
+  const wrapContent = (node: React.ReactNode) =>
+    innerWipeStyle ? <div style={innerWipeStyle}>{node}</div> : node;
 
   if (clip.type === 'text' && clip.textStyle) {
     const ts = clip.textStyle;
@@ -186,31 +202,33 @@ const VisualClipLayer: React.FC<{
 
     return (
       <div style={style}>
-        <div
-          style={{
-            width: '100%',
-            fontFamily: ts.fontFamily,
-            fontSize: ts.fontSize,
-            fontWeight: ts.fontWeight,
-            color: ts.color,
-            backgroundColor: ts.backgroundColor === 'transparent' ? 'transparent' : ts.backgroundColor,
-            padding: ts.backgroundColor === 'transparent' ? 0 : `${ts.backgroundPadding}px ${ts.backgroundPadding * 1.4}px`,
-            borderRadius: ts.borderRadius,
-            textAlign: ts.textAlign,
-            lineHeight: ts.lineHeight,
-            letterSpacing: `${ts.letterSpacing}px`,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
-        >
-          {displayText}
-        </div>
+        {wrapContent(
+          <div
+            style={{
+              width: '100%',
+              fontFamily: ts.fontFamily,
+              fontSize: ts.fontSize,
+              fontWeight: ts.fontWeight,
+              color: ts.color,
+              backgroundColor: ts.backgroundColor === 'transparent' ? 'transparent' : ts.backgroundColor,
+              padding: ts.backgroundColor === 'transparent' ? 0 : `${ts.backgroundPadding}px ${ts.backgroundPadding * 1.4}px`,
+              borderRadius: ts.borderRadius,
+              textAlign: ts.textAlign,
+              lineHeight: ts.lineHeight,
+              letterSpacing: `${ts.letterSpacing}px`,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+            }}
+          >
+            {displayText}
+          </div>,
+        )}
       </div>
     );
   }
 
   if (clip.type === 'shape' || clip.type === 'overlay') {
-    return <div style={style}>{renderShapeSvg(clip, evaluated.drawProgress)}</div>;
+    return <div style={style}>{wrapContent(renderShapeSvg(clip, evaluated.drawProgress))}</div>;
   }
 
   if (clip.type === 'image') {
@@ -233,15 +251,19 @@ const VisualClipLayer: React.FC<{
     }
     return (
       <div style={style}>
-        <Img
-          src={src}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain',
-          }}
-        />
-        <PhotoFrameDecorations decoration={clip.effects.frameDecoration} />
+        {wrapContent(
+          <>
+            <Img
+              src={src}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+              }}
+            />
+            <PhotoFrameDecorations decoration={clip.effects.frameDecoration} />
+          </>,
+        )}
       </div>
     );
   }
@@ -263,20 +285,28 @@ const VisualClipLayer: React.FC<{
         </div>
       );
     }
-    const startFrom = secondsToFrames(clip.trimStart, fps);
+    const trimBefore = secondsToFrames(clip.trimStart, fps);
     return (
       <div style={style}>
-        <Video
-          src={src}
-          startFrom={startFrom}
-          volume={evaluateAudioVolumeAtTime(clip, currentTime)}
-          muted={clip.audio.muted}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-          }}
-        />
+        {wrapContent(
+          <>
+            <Video
+              src={src}
+              trimBefore={trimBefore}
+              objectFit="cover"
+              loopVolumeCurveBehavior="extend"
+              volume={(localFrame) =>
+                evaluateAudioVolumeAtTime(clip, clip.startTime + localFrame / fps)
+              }
+              muted={Boolean(clip.audio.muted || trackMuted || suppressAudio)}
+              style={{
+                width: '100%',
+                height: '100%',
+              }}
+            />
+            <PhotoFrameDecorations decoration={clip.effects.frameDecoration} />
+          </>,
+        )}
       </div>
     );
   }
@@ -324,7 +354,14 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
   const sceneLocalTime = activeScene ? Math.max(0, currentTime - activeScene.startTime) : 0;
   const transition = activeScene
     ? evaluateSceneTransition(activeScene.transitionIn, sceneLocalTime)
-    : { opacity: 1, translateXPercent: 0, scale: 1, blackOverlayOpacity: 0 };
+    : {
+        opacity: 1,
+        translateXPercent: 0,
+        scale: 1,
+        blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 0,
+      };
 
   const visibleVisualClips = useMemo(() => {
     return project.clips
@@ -351,17 +388,73 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
     Boolean(previousScene) &&
     activeScene !== undefined &&
     activeScene.transitionIn.type !== 'none' &&
-    sceneLocalTime < activeScene.transitionIn.duration;
+    sceneLocalTime < activeScene.transitionIn.duration &&
+    transition.outgoingOpacity > 0.01;
+
+  const previousFreezeTime = useMemo(() => {
+    if (!previousScene) return 0;
+    const end = previousScene.startTime + previousScene.duration;
+    return Math.max(previousScene.startTime, end - Math.max(0.01, 1 / fps));
+  }, [previousScene, fps]);
+
+  const previousVisualClips = useMemo(() => {
+    if (!showPreviousUnderlay || !previousScene) return [];
+    return project.clips
+      .filter((clip) => {
+        if (clip.type === 'audio') return false;
+        const track = trackMap.get(clip.trackId);
+        if (track?.hidden) return false;
+        return previousFreezeTime >= clip.startTime && previousFreezeTime < clip.startTime + clip.duration;
+      })
+      .sort((a, b) => (VISUAL_TRACK_Z_ORDER[a.trackId] ?? 15) - (VISUAL_TRACK_Z_ORDER[b.trackId] ?? 15));
+  }, [showPreviousUnderlay, previousScene, project.clips, trackMap, previousFreezeTime]);
 
   return (
     <AbsoluteFill style={{ backgroundColor: project.settings.backgroundColor || '#ffffff', overflow: 'hidden' }}>
-      {showPreviousUnderlay && (
-        <SceneBackdrop
-          scene={previousScene}
-          defaultBg={project.settings.backgroundColor}
-          width={width}
-          height={height}
-        />
+      {showPreviousUnderlay && previousScene && (
+        <AbsoluteFill
+          style={{
+            opacity: transition.outgoingOpacity,
+            transform: `translateX(${transition.outgoingTranslateXPercent}%)`,
+          }}
+        >
+          <SceneBackdrop
+            scene={previousScene}
+            defaultBg={project.settings.backgroundColor}
+            width={width}
+            height={height}
+          />
+          <Freeze frame={Math.max(0, secondsToFrames(previousFreezeTime, fps))}>
+            {previousVisualClips.map((clip) => {
+              const url = clip.assetId ? assetUrlMap[clip.assetId] : undefined;
+              const startFrame = secondsToFrames(clip.startTime, fps);
+              const durationFrames = Math.max(1, secondsToFrames(clip.duration, fps));
+              if (clip.type === 'video') {
+                return (
+                  <Sequence key={`prev-${clip.id}`} from={startFrame} durationInFrames={durationFrames} layout="none">
+                    <VisualClipLayer
+                      clip={clip}
+                      currentTime={previousFreezeTime}
+                      fps={fps}
+                      assetUrl={url}
+                      suppressAudio
+                    />
+                  </Sequence>
+                );
+              }
+              return (
+                <VisualClipLayer
+                  key={`prev-${clip.id}`}
+                  clip={clip}
+                  currentTime={previousFreezeTime}
+                  fps={fps}
+                  assetUrl={url}
+                  suppressAudio
+                />
+              );
+            })}
+          </Freeze>
+        </AbsoluteFill>
       )}
 
       <AbsoluteFill
@@ -380,12 +473,19 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
 
         {visibleVisualClips.map((clip) => {
           const url = clip.assetId ? assetUrlMap[clip.assetId] : undefined;
+          const trackMuted = Boolean(trackMap.get(clip.trackId)?.muted);
           const startFrame = secondsToFrames(clip.startTime, fps);
           const durationFrames = Math.max(1, secondsToFrames(clip.duration, fps));
           if (clip.type === 'video') {
             return (
               <Sequence key={clip.id} from={startFrame} durationInFrames={durationFrames} layout="none">
-                <VisualClipLayer clip={clip} currentTime={currentTime} fps={fps} assetUrl={url} />
+                <VisualClipLayer
+                  clip={clip}
+                  currentTime={currentTime}
+                  fps={fps}
+                  assetUrl={url}
+                  trackMuted={trackMuted}
+                />
               </Sequence>
             );
           }
@@ -396,6 +496,7 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
               currentTime={currentTime}
               fps={fps}
               assetUrl={url}
+              trackMuted={trackMuted}
             />
           );
         })}
@@ -416,13 +517,14 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
         if (!src) return null;
         const fromFrame = secondsToFrames(clip.startTime, fps);
         const durationFrames = Math.max(1, secondsToFrames(clip.duration, fps));
-        const startFrom = secondsToFrames(clip.trimStart, fps);
+        const trimBefore = secondsToFrames(clip.trimStart, fps);
         return (
           <Sequence key={clip.id} from={fromFrame} durationInFrames={durationFrames}>
             <Audio
               src={src}
-              startFrom={startFrom}
+              trimBefore={trimBefore}
               loop={clip.audio.loop}
+              loopVolumeCurveBehavior="extend"
               volume={(localFrame) =>
                 evaluateAudioVolumeAtTime(clip, clip.startTime + localFrame / fps)
               }

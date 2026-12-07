@@ -6,6 +6,7 @@ import {
 } from '@remotion/web-renderer';
 import type { Project } from '../types/project';
 import {
+  evaluateAudioVolumeAtTime,
   evaluateClipAtTime,
   evaluateSceneTransition,
   getProjectDuration,
@@ -50,7 +51,11 @@ export interface ChapterSlice {
  * Splits a long project along exact scene boundaries into safe chapter slices
  * (default <= 10 minutes each) so browser WebCodecs rendering stays well below RAM limits.
  */
-export function computeProjectChapters(project: Project, maxChapterSeconds = 600): ChapterSlice[] {
+export function computeProjectChapters(
+  project: Project,
+  maxChapterSeconds = 600,
+  assetDurationById?: Record<string, number>,
+): ChapterSlice[] {
   if (project.scenes.length === 0) {
     const dur = getProjectDuration(project);
     return [{ index: 0, label: 'Part 1', startTime: 0, endTime: dur, duration: dur, projectSlice: project }];
@@ -80,11 +85,16 @@ export function computeProjectChapters(project: Project, maxChapterSeconds = 600
         const clippedStart = Math.max(batchStart, c.startTime);
         const clippedEnd = Math.min(batchEnd, c.startTime + c.duration);
         const extraTrim = clippedStart - c.startTime;
+        let nextTrim = Math.round((c.trimStart + extraTrim) * 1000) / 1000;
+        const srcDur = c.assetId ? assetDurationById?.[c.assetId] : undefined;
+        if (c.audio?.loop && srcDur && srcDur > 0.05) {
+          nextTrim = Math.round((nextTrim % srcDur) * 1000) / 1000;
+        }
         return {
           ...c,
           startTime: Math.round((clippedStart - batchStart) * 1000) / 1000,
           duration: Math.max(0.25, Math.round((clippedEnd - clippedStart) * 1000) / 1000),
-          trimStart: Math.round((c.trimStart + extraTrim) * 1000) / 1000,
+          trimStart: nextTrim,
         };
       });
 
@@ -120,6 +130,7 @@ export function computeProjectChapters(project: Project, maxChapterSeconds = 600
 export async function renderProjectChaptersInBrowser(params: {
   project: Project;
   assetUrlMap: Record<string, string>;
+  assetDurationById?: Record<string, number>;
   resolution: ExportResolution;
   fps: number;
   container: ExportContainer;
@@ -139,11 +150,13 @@ export async function renderProjectChaptersInBrowser(params: {
     mimeType: string;
     extension: string;
     engineUsed: string;
+    fallbackReason?: string;
   }>
 > {
   const {
     project,
     assetUrlMap,
+    assetDurationById,
     resolution,
     fps,
     container,
@@ -151,7 +164,7 @@ export async function renderProjectChaptersInBrowser(params: {
     signal,
     onChapterProgress,
   } = params;
-  const chapters = computeProjectChapters(project, maxChapterSeconds);
+  const chapters = computeProjectChapters(project, maxChapterSeconds, assetDurationById);
   const results: Array<{
     chapterIndex: number;
     label: string;
@@ -159,6 +172,7 @@ export async function renderProjectChaptersInBrowser(params: {
     mimeType: string;
     extension: string;
     engineUsed: string;
+    fallbackReason?: string;
   }> = [];
 
   for (const ch of chapters) {
@@ -265,7 +279,13 @@ export async function renderProjectInBrowser(params: {
   container: ExportContainer;
   signal: AbortSignal;
   onProgress: (state: ExportProgressState) => void;
-}): Promise<{ blob: Blob; mimeType: string; extension: string; engineUsed: 'remotion-web-renderer' | 'canvas-mediarecorder-fallback' }> {
+}): Promise<{
+  blob: Blob;
+  mimeType: string;
+  extension: string;
+  engineUsed: 'remotion-web-renderer' | 'canvas-mediarecorder-fallback';
+  fallbackReason?: string;
+}> {
   const { project, assetUrlMap, resolution, fps, container, signal, onProgress } = params;
   const durationSeconds = getProjectDuration(project);
   const durationInFrames = Math.max(1, secondsToFrames(durationSeconds, fps));
@@ -290,6 +310,8 @@ export async function renderProjectInBrowser(params: {
     scale: scaleRatio,
     container,
   });
+
+  let fallbackReason: string | undefined;
 
   if (cap.canRender) {
     try {
@@ -365,20 +387,120 @@ export async function renderProjectInBrowser(params: {
         throw new Error('Export cancelled by user.');
       }
       // If Remotion Web Renderer fails on a browser WebCodecs quirk, fall back to Canvas MediaRecorder WebM
+      fallbackReason = err instanceof Error ? err.message : 'Remotion Web Renderer failed.';
       console.warn('Remotion Web Renderer fallback triggered:', err);
     }
+  } else {
+    fallbackReason =
+      cap.issues.map((i) => i.message).filter(Boolean).join('; ') ||
+      `Browser WebCodecs unavailable for ${container.toUpperCase()}.`;
   }
 
-  // Fallback local renderer using Canvas 2D + MediaRecorder (WebM)
+  // Fallback local renderer using Canvas 2D + WebAudio + MediaRecorder (WebM)
   return renderViaCanvasFallback({
     project,
     assetUrlMap,
     width,
     height,
     fps,
+    durationSeconds,
     durationInFrames,
+    fallbackReason,
     signal,
     onProgress,
+  });
+}
+
+const FALLBACK_TRACK_Z_ORDER: Record<string, number> = { V1: 10, V2: 20, V3: 30, V4: 40 };
+
+async function buildFallbackMixedAudioBuffer(
+  project: Project,
+  assetUrlMap: Record<string, string>,
+  durationSeconds: number,
+): Promise<AudioBuffer | null> {
+  if (typeof OfflineAudioContext === 'undefined') return null;
+  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
+  const playable = project.clips.filter((clip) => {
+    if (clip.type !== 'audio' && clip.type !== 'video') return false;
+    const track = trackMap.get(clip.trackId);
+    if (track?.muted || clip.audio.muted) return false;
+    const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+    return Boolean(src);
+  });
+  if (playable.length === 0) return null;
+
+  const sampleRate = 48000;
+  const totalSamples = Math.max(sampleRate, Math.ceil(durationSeconds * sampleRate));
+  const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
+  let scheduled = 0;
+
+  for (const clip of playable) {
+    const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+    if (!src) continue;
+    try {
+      const resp = await fetch(src);
+      const arr = await resp.arrayBuffer();
+      const decoded = await offline.decodeAudioData(arr);
+      const gain = offline.createGain();
+      const steps = Math.max(2, Math.ceil(clip.duration * 10));
+      for (let i = 0; i <= steps; i++) {
+        const dt = Math.min(clip.duration, (clip.duration * i) / steps);
+        const v = Math.max(0, Math.min(1.5, evaluateAudioVolumeAtTime(clip, clip.startTime + dt)));
+        if (i === 0) {
+          gain.gain.setValueAtTime(v, clip.startTime);
+        } else {
+          gain.gain.linearRampToValueAtTime(v, clip.startTime + dt);
+        }
+      }
+      gain.connect(offline.destination);
+
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      if (clip.audio.loop && decoded.duration > 0.05) {
+        source.loop = true;
+        source.loopStart = 0;
+        source.loopEnd = decoded.duration;
+      }
+      source.connect(gain);
+      const offset = decoded.duration > 0.05 ? clip.trimStart % decoded.duration : 0;
+      source.start(clip.startTime, offset, clip.duration);
+      scheduled++;
+    } catch {
+      // Skip clips without audio tracks (e.g. silent video or undecodable media)
+    }
+  }
+
+  if (scheduled === 0) return null;
+  return await offline.startRendering();
+}
+
+function drawWrappedText(
+  ctx: CanvasRenderingContext2D,
+  txt: string,
+  x: number,
+  centerY: number,
+  maxWidth: number,
+  lineHeight: number,
+) {
+  const rawLines = txt.split('\n');
+  const wrapped: string[] = [];
+  for (const rawLine of rawLines) {
+    const words = rawLine.split(/\s+/);
+    let current = '';
+    for (const w of words) {
+      const test = current ? `${current} ${w}` : w;
+      if (ctx.measureText(test).width > maxWidth && current) {
+        wrapped.push(current);
+        current = w;
+      } else {
+        current = test;
+      }
+    }
+    wrapped.push(current);
+  }
+  const startY = centerY - ((wrapped.length - 1) * lineHeight) / 2;
+  wrapped.forEach((line, idx) => {
+    ctx.fillText(line, x, startY + idx * lineHeight);
   });
 }
 
@@ -388,21 +510,42 @@ async function renderViaCanvasFallback(params: {
   width: number;
   height: number;
   fps: number;
+  durationSeconds: number;
   durationInFrames: number;
+  fallbackReason?: string;
   signal: AbortSignal;
   onProgress: (state: ExportProgressState) => void;
-}): Promise<{ blob: Blob; mimeType: string; extension: string; engineUsed: 'canvas-mediarecorder-fallback' }> {
-  const { project, assetUrlMap, width, height, fps, durationInFrames, signal, onProgress } = params;
+}): Promise<{
+  blob: Blob;
+  mimeType: string;
+  extension: string;
+  engineUsed: 'canvas-mediarecorder-fallback';
+  fallbackReason?: string;
+}> {
+  const {
+    project,
+    assetUrlMap,
+    width,
+    height,
+    fps,
+    durationSeconds,
+    durationInFrames,
+    fallbackReason,
+    signal,
+    onProgress,
+  } = params;
 
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('This browser does not support WebCodecs or MediaRecorder video encoding. Please use a recent version of Chrome, Edge, or Firefox.');
   }
 
-  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-    ? 'video/webm;codecs=vp9'
-    : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-      ? 'video/webm;codecs=vp8'
-      : 'video/webm';
+  const mixedAudio = await buildFallbackMixedAudioBuffer(project, assetUrlMap, durationSeconds);
+
+  const hasAudio = Boolean(mixedAudio);
+  const mimeCandidates = hasAudio
+    ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? 'video/webm';
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -410,30 +553,61 @@ async function renderViaCanvasFallback(params: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not initialize 2D canvas context for export.');
 
-  // Preload images used by clips
+  // Preload images and videos used by clips
   const loadedImages = new Map<string, HTMLImageElement>();
+  const loadedVideos = new Map<string, HTMLVideoElement>();
   for (const clip of project.clips) {
-    if (clip.type === 'image') {
-      const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
-      if (src && !loadedImages.has(src)) {
-        try {
-          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-            const el = new Image();
-            el.crossOrigin = 'anonymous';
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error('Image load failed'));
-            el.src = src;
-          });
-          loadedImages.set(src, img);
-        } catch {
-          // Ignore missing asset
-        }
+    const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+    if (!src) continue;
+    if (clip.type === 'image' && !loadedImages.has(src)) {
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.crossOrigin = 'anonymous';
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image load failed'));
+          el.src = src;
+        });
+        loadedImages.set(src, img);
+      } catch {
+        // Ignore missing asset
+      }
+    } else if (clip.type === 'video' && !loadedVideos.has(src)) {
+      try {
+        const vid = await new Promise<HTMLVideoElement>((resolve, reject) => {
+          const v = document.createElement('video');
+          v.muted = true;
+          v.playsInline = true;
+          v.preload = 'auto';
+          v.crossOrigin = 'anonymous';
+          v.onloadeddata = () => resolve(v);
+          v.onerror = () => reject(new Error('Video load failed'));
+          v.src = src;
+        });
+        loadedVideos.set(src, vid);
+      } catch {
+        // Ignore video decode failure
       }
     }
   }
 
-  const stream = canvas.captureStream(fps);
-  const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_500_000 });
+  const canvasStream = canvas.captureStream(fps);
+  let audioCtx: AudioContext | null = null;
+  let combinedStream: MediaStream = canvasStream;
+  if (mixedAudio && typeof AudioContext !== 'undefined') {
+    audioCtx = new AudioContext({ sampleRate: mixedAudio.sampleRate });
+    const dest = audioCtx.createMediaStreamDestination();
+    const srcNode = audioCtx.createBufferSource();
+    srcNode.buffer = mixedAudio;
+    srcNode.connect(dest);
+    srcNode.start();
+    combinedStream = new MediaStream([
+      ...canvasStream.getVideoTracks(),
+      ...dest.stream.getAudioTracks(),
+    ]);
+  }
+
+  const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 4_500_000 });
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
@@ -445,6 +619,7 @@ async function renderViaCanvasFallback(params: {
   });
 
   recorder.start(250);
+  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
   const sx = width / project.settings.width;
   const sy = height / project.settings.height;
   const startWall = performance.now();
@@ -452,13 +627,21 @@ async function renderViaCanvasFallback(params: {
   for (let f = 0; f < durationInFrames; f++) {
     if (signal.aborted) {
       recorder.stop();
+      await audioCtx?.close().catch(() => undefined);
       throw new Error('Export cancelled by user.');
     }
     const t = f / fps;
     const scene = getSceneAtTime(project.scenes, t);
     const transition = scene
       ? evaluateSceneTransition(scene.transitionIn, Math.max(0, t - scene.startTime))
-      : { opacity: 1, translateXPercent: 0, scale: 1, blackOverlayOpacity: 0 };
+      : {
+          opacity: 1,
+          translateXPercent: 0,
+          scale: 1,
+          blackOverlayOpacity: 0,
+          outgoingTranslateXPercent: 0,
+          outgoingOpacity: 0,
+        };
 
     ctx.save();
     const theme = scene?.paperTheme ?? 'clean';
@@ -506,9 +689,19 @@ async function renderViaCanvasFallback(params: {
     }
 
     ctx.globalAlpha = transition.opacity;
+    if (transition.translateXPercent !== 0 || transition.scale !== 1) {
+      ctx.translate(width / 2 + (transition.translateXPercent / 100) * width, height / 2);
+      ctx.scale(transition.scale, transition.scale);
+      ctx.translate(-width / 2, -height / 2);
+    }
 
     const activeClips = project.clips
-      .filter((c) => c.type !== 'audio' && t >= c.startTime && t < c.startTime + c.duration);
+      .filter((c) => {
+        if (c.type === 'audio') return false;
+        if (trackMap.get(c.trackId)?.hidden) return false;
+        return t >= c.startTime && t < c.startTime + c.duration;
+      })
+      .sort((a, b) => (FALLBACK_TRACK_Z_ORDER[a.trackId] ?? 15) - (FALLBACK_TRACK_Z_ORDER[b.trackId] ?? 15));
 
     for (const clip of activeClips) {
       const ev = evaluateClipAtTime(clip, t);
@@ -520,6 +713,17 @@ async function renderViaCanvasFallback(params: {
 
       const bw = ev.width * sx;
       const bh = ev.height * sy;
+      const { crop } = clip.transform;
+      if (crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0) {
+        ctx.beginPath();
+        ctx.rect(
+          -bw / 2 + (bw * crop.left) / 100,
+          -bh / 2 + (bh * crop.top) / 100,
+          bw * (1 - (crop.left + crop.right) / 100),
+          bh * (1 - (crop.top + crop.bottom) / 100),
+        );
+        ctx.clip();
+      }
 
       if ((clip.type === 'shape' || clip.type === 'overlay') && clip.shapeStyle) {
         const sk = clip.shapeStyle;
@@ -573,6 +777,16 @@ async function renderViaCanvasFallback(params: {
         if (img) {
           ctx.drawImage(img, -bw / 2, -bh / 2, bw, bh);
         }
+      } else if (clip.type === 'video') {
+        const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+        const vid = src ? loadedVideos.get(src) : undefined;
+        if (vid && vid.readyState >= 2) {
+          const targetVidTime = Math.max(0, t - clip.startTime + clip.trimStart);
+          if (Math.abs(vid.currentTime - targetVidTime) > 0.08) {
+            vid.currentTime = targetVidTime;
+          }
+          ctx.drawImage(vid, -bw / 2, -bh / 2, bw, bh);
+        }
       } else if (clip.type === 'text' && clip.textStyle) {
         const ts = clip.textStyle;
         if (ts.backgroundColor !== 'transparent') {
@@ -586,13 +800,9 @@ async function renderViaCanvasFallback(params: {
         let txt = ts.text;
         if (typeof ev.visibleTextChars === 'number') txt = txt.slice(0, ev.visibleTextChars);
         if (typeof ev.visibleWordCount === 'number') txt = txt.split(/\s+/).slice(0, ev.visibleWordCount).join(' ');
-        const lines = txt.split('\n');
         const lh = ts.fontSize * sy * ts.lineHeight;
-        const startY = -((lines.length - 1) * lh) / 2;
-        lines.forEach((line, idx) => {
-          const tx = ts.textAlign === 'left' ? -bw / 2 : ts.textAlign === 'right' ? bw / 2 : 0;
-          ctx.fillText(line, tx, startY + idx * lh, bw);
-        });
+        const tx = ts.textAlign === 'left' ? -bw / 2 : ts.textAlign === 'right' ? bw / 2 : 0;
+        drawWrappedText(ctx, txt, tx, 0, bw, lh);
       }
       ctx.restore();
     }
@@ -618,12 +828,15 @@ async function renderViaCanvasFallback(params: {
       });
     }
 
-    // Pace to keep MediaRecorder timestamps accurate
-    await new Promise((r) => setTimeout(r, Math.max(8, Math.round(1000 / fps / 2))));
+    // Pace to wall-clock FPS so captured video & WebAudio stream stay synchronized
+    const targetWallMs = ((f + 1) * 1000) / fps;
+    const waitMs = Math.max(4, Math.round(startWall + targetWallMs - performance.now()));
+    await new Promise((r) => setTimeout(r, waitMs));
   }
 
   recorder.stop();
   const blob = await stopPromise;
+  await audioCtx?.close().catch(() => undefined);
   if (blob.size === 0) {
     throw new Error('Fallback WebM video export produced an empty file.');
   }
@@ -643,5 +856,6 @@ async function renderViaCanvasFallback(params: {
     mimeType,
     extension: 'webm',
     engineUsed: 'canvas-mediarecorder-fallback',
+    fallbackReason,
   };
 }

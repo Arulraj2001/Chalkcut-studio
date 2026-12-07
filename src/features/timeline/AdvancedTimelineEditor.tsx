@@ -70,6 +70,44 @@ const TRACK_HEADER_WIDTH = 148;
 const SUB_LANE_HEIGHT = 30;
 const TRACK_PADDING_Y = 6;
 
+const WAVEFORM_BARS = 36;
+const waveformCache = new Map<string, number[]>();
+
+async function extractAudioWaveformPeaks(src: string): Promise<number[] | null> {
+  if (waveformCache.has(src)) return waveformCache.get(src)!;
+  if (typeof AudioContext === 'undefined') return null;
+  try {
+    const resp = await fetch(src);
+    const buf = await resp.arrayBuffer();
+    const ctx = new AudioContext();
+    try {
+      const decoded = await ctx.decodeAudioData(buf);
+      const ch = decoded.getChannelData(0);
+      const step = Math.max(1, Math.floor(ch.length / WAVEFORM_BARS));
+      const peaks: number[] = [];
+      let maxAmp = 0.001;
+      for (let i = 0; i < WAVEFORM_BARS; i++) {
+        const start = i * step;
+        const end = Math.min(ch.length, start + step);
+        let peak = 0;
+        for (let j = start; j < end; j++) {
+          const abs = Math.abs(ch[j]);
+          if (abs > peak) peak = abs;
+        }
+        peaks.push(peak);
+        if (peak > maxAmp) maxAmp = peak;
+      }
+      const norm = peaks.map((p) => Math.max(0.12, Math.min(1, p / maxAmp)));
+      waveformCache.set(src, norm);
+      return norm;
+    } finally {
+      await ctx.close().catch(() => undefined);
+    }
+  } catch {
+    return null;
+  }
+}
+
 function assignClipLanes(clips: Clip[]): { laneById: Map<string, number>; laneCount: number } {
   const sorted = [...clips].sort((a, b) => a.startTime - b.startTime || b.duration - a.duration);
   const laneEnds: number[] = [];
@@ -96,6 +134,7 @@ function assignClipLanes(clips: Clip[]): { laneById: Map<string, number>; laneCo
 
 export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ project }) => {
   const assets = useEditorStore((s) => s.assets);
+  const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
   const currentFrame = useEditorStore((s) => s.currentFrame);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const timelineZoom = useEditorStore((s) => s.timelineZoom);
@@ -120,8 +159,34 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
   const addShapeToActiveScene = useEditorStore((s) => s.addShapeToActiveScene);
 
   const [leftTab, setLeftTab] = useState<'media' | 'elements' | 'audio'>('media');
+  const [mobileDockTab, setMobileDockTab] = useState<'timeline' | 'library' | 'inspector'>('timeline');
+  const [waveformMap, setWaveformMap] = useState<Record<string, number[]>>({});
   const [dragState, setDragState] = useState<ClipDragState | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const audioSources = project.clips
+      .filter((c) => c.type === 'audio')
+      .map((c) => (c.assetId ? assetUrlMap[c.assetId] : undefined) || c.inlineSourceUrl)
+      .filter((u): u is string => Boolean(u));
+
+    for (const src of audioSources) {
+      if (waveformCache.has(src)) {
+        const cached = waveformCache.get(src)!;
+        setWaveformMap((prev) => (prev[src] ? prev : { ...prev, [src]: cached }));
+        continue;
+      }
+      void extractAudioWaveformPeaks(src).then((peaks) => {
+        if (active && peaks) {
+          setWaveformMap((prev) => (prev[src] ? prev : { ...prev, [src]: peaks }));
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [project.clips, assetUrlMap]);
 
   const tracksScrollRef = useRef<HTMLDivElement>(null);
   const preDragProjectRef = useRef<Project | null>(null);
@@ -344,12 +409,85 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
         </aside>
       </div>
 
-      {/* Bottom Multitrack Timeline Dock */}
+      {/* Mobile / Tablet Panel Switcher (<1024px) */}
+      <div className="flex lg:hidden items-center gap-1 border-b border-slate-200 bg-slate-100 px-3 py-1.5">
+        {(
+          [
+            ['timeline', 'Timeline'],
+            ['library', 'Media & Audio'],
+            ['inspector', 'Properties'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setMobileDockTab(k)}
+            className={`min-h-[32px] flex-1 rounded-md px-2 text-xs font-semibold transition-colors ${
+              mobileDockTab === k ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Bottom Multitrack Timeline Dock (or Mobile/Tablet Panel Drawer) */}
       <section
         aria-label="Multitrack timeline editor"
         data-testid="multitrack-timeline"
         className="flex h-[320px] sm:h-[355px] shrink-0 flex-col bg-slate-50"
       >
+        {mobileDockTab !== 'timeline' && (
+          <div className="lg:hidden flex-1 overflow-y-auto bg-white p-3">
+            {mobileDockTab === 'inspector' ? (
+              <PropertiesInspector project={project} />
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 rounded-t-lg">
+                  {(
+                    [
+                      ['media', 'Media'],
+                      ['elements', 'Elements'],
+                      ['audio', 'Audio'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setLeftTab(k)}
+                      className={`min-h-[36px] text-xs font-semibold border-b-2 ${
+                        leftTab === k ? 'border-blue-600 text-blue-700 bg-white' : 'border-transparent text-slate-600'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {leftTab === 'media' && <MediaLibraryPanel />}
+                {leftTab === 'audio' && <AudioAndTtsPanel />}
+                {leftTab === 'elements' && (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => addTextToActiveScene('Overlay Caption', playheadSec)}
+                      className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-left text-xs font-semibold text-slate-800"
+                    >
+                      + Add Text Clip (V3)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addShapeToActiveScene('callout', '#FEF3C7', playheadSec)}
+                      className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-left text-xs font-semibold text-slate-800"
+                    >
+                      + Add Callout Shape (V2)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        <div className={`${mobileDockTab !== 'timeline' ? 'hidden lg:flex' : 'flex'} flex-1 min-h-0 flex-col`}>
         {/* Timeline Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5">
           <div className="flex items-center gap-1.5">
@@ -512,16 +650,30 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
                       </div>
                       <div className="flex items-center gap-0.5">
                         {track.kind === 'video' ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleTrackVisibility(track.id)}
-                            aria-label={`${track.hidden ? 'Show' : 'Hide'} track ${track.id}`}
-                            className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-slate-200 ${
-                              track.hidden ? 'text-slate-400' : 'text-slate-700'
-                            }`}
-                          >
-                            {track.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => toggleTrackVisibility(track.id)}
+                              aria-label={`${track.hidden ? 'Show' : 'Hide'} track ${track.id}`}
+                              className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-slate-200 ${
+                                track.hidden ? 'text-slate-400' : 'text-slate-700'
+                              }`}
+                            >
+                              {track.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                            {track.id === 'V1' && (
+                              <button
+                                type="button"
+                                onClick={() => toggleTrackMute(track.id)}
+                                aria-label={`${track.muted ? 'Unmute' : 'Mute'} track ${track.id}`}
+                                className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-slate-200 ${
+                                  track.muted ? 'text-red-600' : 'text-slate-500'
+                                }`}
+                              >
+                                {track.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                              </button>
+                            )}
+                          </>
                         ) : (
                           <button
                             type="button"
@@ -572,6 +724,11 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
                         const top = TRACK_PADDING_Y + laneIndex * SUB_LANE_HEIGHT;
                         const height = SUB_LANE_HEIGHT - 4;
 
+                        const audioSrc =
+                          clip.type === 'audio'
+                            ? (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl
+                            : undefined;
+                        const wf = audioSrc ? waveformMap[audioSrc] : undefined;
                         return (
                           <div
                             key={clip.id}
@@ -605,6 +762,46 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
                               isSelected ? 'ring-2 ring-blue-600 z-10 shadow-xs' : 'hover:brightness-95'
                             } ${track.locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing'}`}
                           >
+                            {/* Audio Waveform Visualization */}
+                            {wf && (
+                              <svg
+                                viewBox={`0 0 ${WAVEFORM_BARS} 20`}
+                                preserveAspectRatio="none"
+                                className="pointer-events-none absolute inset-0 h-full w-full opacity-25"
+                                aria-hidden="true"
+                              >
+                                {wf.map((amp, wIdx) => {
+                                  const bh = Math.max(2, amp * 18);
+                                  return (
+                                    <rect
+                                      key={wIdx}
+                                      x={wIdx + 0.15}
+                                      y={(20 - bh) / 2}
+                                      width={0.68}
+                                      height={bh}
+                                      fill="#047857"
+                                    />
+                                  );
+                                })}
+                              </svg>
+                            )}
+
+                            {/* Keyframe Diamond Markers */}
+                            {clip.keyframes.map((kf) => {
+                              const pct =
+                                clip.duration > 0
+                                  ? Math.max(2, Math.min(98, (kf.time / clip.duration) * 100))
+                                  : 0;
+                              return (
+                                <span
+                                  key={kf.id}
+                                  title={`${kf.property} keyframe @ ${kf.time.toFixed(2)}s`}
+                                  style={{ left: `${pct}%` }}
+                                  className="pointer-events-none absolute bottom-0.5 h-1.5 w-1.5 -translate-x-1/2 rotate-45 bg-amber-500 ring-1 ring-amber-900/50"
+                                />
+                              );
+                            })}
+
                             {/* Left Trim Handle */}
                             {!track.locked && (
                               <div
@@ -668,6 +865,7 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
               </div>
             </div>
           </div>
+        </div>
         </div>
       </section>
     </div>

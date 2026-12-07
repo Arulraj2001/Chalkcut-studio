@@ -68,6 +68,17 @@ const MAX_HISTORY = 40;
 const ACTIVE_PROJECT_SESSION_KEY = 'chalkcut_last_open_project_id';
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingAutosaveProject: Project | null = null;
+
+export function flushPendingAutosave(): void {
+  if (autosaveTimer && pendingAutosaveProject) {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+    const toSave = pendingAutosaveProject;
+    pendingAutosaveProject = null;
+    void saveProject(toSave);
+  }
+}
 
 interface EditorState {
   isHydrated: boolean;
@@ -178,6 +189,9 @@ interface EditorState {
   splitSelectedClipAtPlayhead: () => void;
   duplicateSelectedClips: () => void;
   deleteSelectedClips: () => void;
+  batchUpdateSelectedClips: (patch: { opacity?: number; duration?: number; muted?: boolean }) => void;
+  replaceClipAsset: (clipId: string, asset: MediaAsset) => void;
+  replaceClipInlineImage: (clipId: string, name: string, dataUrl: string) => void;
   upsertKeyframe: (clipId: string, kf: Keyframe) => void;
   removeKeyframe: (clipId: string, kfId: string) => void;
 
@@ -187,9 +201,10 @@ interface EditorState {
   toggleTrackVisibility: (trackId: TrackRole) => void;
 
   // Media Library
-  importMediaFiles: (files: FileList | File[]) => Promise<void>;
+  importMediaFiles: (files: FileList | File[]) => Promise<MediaAsset[]>;
   renameAsset: (assetId: string, name: string) => Promise<void>;
-  deleteAsset: (assetId: string) => Promise<void>;
+  getAssetUsageCount: (assetId: string) => number;
+  deleteAsset: (assetId: string, detachClips?: boolean) => Promise<void>;
   saveGeneratedAudioAsset: (
     blob: Blob,
     name: string,
@@ -206,10 +221,14 @@ function getActiveProjectFromState(state: EditorState): Project | undefined {
 export const useEditorStore = create<EditorState>((set, get) => {
   const scheduleAutosave = (project: Project) => {
     set({ autosaveStatus: 'saving' });
+    pendingAutosaveProject = project;
     if (autosaveTimer) clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(async () => {
+      autosaveTimer = null;
+      const target = pendingAutosaveProject ?? project;
+      pendingAutosaveProject = null;
       try {
-        await saveProject(project);
+        await saveProject(target);
         set({ autosaveStatus: 'saved', storageError: null });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to autosave project locally.';
@@ -1333,23 +1352,40 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return;
       }
       const playheadSec = framesToSeconds(state.currentFrame, proj.settings.fps);
-      const targetId = state.selectedClipIds[0];
-      const clip = proj.clips.find((c) => c.id === targetId);
-      if (!clip) return;
+      const selectedSet = new Set(state.selectedClipIds);
+      const createdRightIds: string[] = [];
+      let splitCount = 0;
 
-      const split = splitClipAtTime(clip, playheadSec);
-      if (!split) {
+      const splitMap = new Map<string, [Clip, Clip]>();
+      for (const clip of proj.clips) {
+        if (!selectedSet.has(clip.id)) continue;
+        const split = splitClipAtTime(clip, playheadSec);
+        if (split) {
+          splitMap.set(clip.id, split);
+          createdRightIds.push(split[1].id);
+          splitCount++;
+        }
+      }
+
+      if (splitCount === 0) {
         get().pushToast('info', 'Move the playhead inside the selected clip (at least 0.25s from edges) to split.');
         return;
       }
 
-      const [left, right] = split;
       commitProjectMutation((p) => ({
         ...p,
-        clips: p.clips.flatMap((c) => (c.id === clip.id ? [left, right] : [c])),
+        clips: p.clips.flatMap((c) => {
+          const pair = splitMap.get(c.id);
+          return pair ? [pair[0], pair[1]] : [c];
+        }),
       }));
-      set({ selectedClipIds: [right.id] });
-      get().pushToast('success', `Split "${clip.name}" at ${playheadSec.toFixed(2)}s.`);
+      set({ selectedClipIds: createdRightIds });
+      get().pushToast(
+        'success',
+        splitCount === 1
+          ? `Split clip at ${playheadSec.toFixed(2)}s.`
+          : `Split ${splitCount} clips at ${playheadSec.toFixed(2)}s.`,
+      );
     },
 
     duplicateSelectedClips: () => {
@@ -1384,6 +1420,76 @@ export const useEditorStore = create<EditorState>((set, get) => {
         clips: p.clips.filter((c) => !delSet.has(c.id)),
       }));
       set({ selectedClipIds: [] });
+    },
+
+    batchUpdateSelectedClips: (patch) => {
+      const state = get();
+      if (state.selectedClipIds.length === 0) return;
+      const selSet = new Set(state.selectedClipIds);
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: p.clips.map((c) => {
+          if (!selSet.has(c.id)) return c;
+          return {
+            ...c,
+            ...(patch.duration !== undefined
+              ? { duration: Math.max(MIN_CLIP_DURATION, roundTime(patch.duration)) }
+              : {}),
+            ...(patch.opacity !== undefined
+              ? { transform: { ...c.transform, opacity: Math.max(0, Math.min(1, patch.opacity)) } }
+              : {}),
+            ...(patch.muted !== undefined
+              ? { audio: { ...c.audio, muted: patch.muted } }
+              : {}),
+          };
+        }),
+      }));
+    },
+
+    replaceClipAsset: (clipId, asset) => {
+      commitProjectMutation((p) => {
+        const nextAssetIds = p.assetIds.includes(asset.id) ? p.assetIds : [...p.assetIds, asset.id];
+        return {
+          ...p,
+          assetIds: nextAssetIds,
+          clips: p.clips.map((c) => {
+            if (c.id !== clipId) return c;
+            const aspect = asset.width && asset.height ? asset.width / asset.height : c.transform.width / Math.max(1, c.transform.height);
+            return {
+              ...c,
+              name: asset.name,
+              assetId: asset.id,
+              inlineSourceUrl: undefined,
+              type: asset.type === 'video' ? 'video' : asset.type === 'audio' ? 'audio' : 'image',
+              transform: {
+                ...c.transform,
+                height: asset.type === 'image' || asset.type === 'illustration'
+                  ? Math.max(60, Math.round(c.transform.width / aspect))
+                  : c.transform.height,
+              },
+            };
+          }),
+        };
+      });
+      get().pushToast('success', `Replaced media with "${asset.name}".`);
+    },
+
+    replaceClipInlineImage: (clipId, name, dataUrl) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: p.clips.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                name,
+                type: 'image',
+                assetId: undefined,
+                inlineSourceUrl: dataUrl,
+              }
+            : c,
+        ),
+      }));
+      get().pushToast('success', `Replaced illustration with "${name}".`);
     },
 
     upsertKeyframe: (clipId, kf) => {
@@ -1437,7 +1543,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     importMediaFiles: async (files) => {
       const list = Array.from(files);
-      let successCount = 0;
+      const imported: MediaAsset[] = [];
       for (const file of list) {
         try {
           const { asset, objectUrl } = await importLocalFileAsAsset(file);
@@ -1445,15 +1551,19 @@ export const useEditorStore = create<EditorState>((set, get) => {
             assets: [asset, ...s.assets],
             assetUrlMap: { ...s.assetUrlMap, [asset.id]: objectUrl },
           }));
-          successCount++;
+          imported.push(asset);
         } catch (err) {
           const msg = err instanceof Error ? err.message : `Could not import ${file.name}.`;
           get().pushToast('error', msg);
         }
       }
-      if (successCount > 0) {
-        get().pushToast('success', `Imported ${successCount} local media ${successCount === 1 ? 'file' : 'files'}.`);
+      if (imported.length > 0) {
+        get().pushToast(
+          'success',
+          `Imported ${imported.length} local media ${imported.length === 1 ? 'file' : 'files'}.`,
+        );
       }
+      return imported;
     },
 
     renameAsset: async (assetId, name) => {
@@ -1468,19 +1578,42 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }));
     },
 
-    deleteAsset: async (assetId) => {
+    getAssetUsageCount: (assetId) => {
+      return get().projects.reduce(
+        (sum, p) => sum + p.clips.filter((c) => c.assetId === assetId).length,
+        0,
+      );
+    },
+
+    deleteAsset: async (assetId, detachClips = false) => {
       const asset = get().assets.find((a) => a.id === assetId);
       if (!asset) return;
-      revokeAssetUrl(assetId);
       await deleteMediaAssetRecord(asset);
+
+      const updatedProjects: Project[] = [];
+      const nextProjects = get().projects.map((p) => {
+        const references = p.assetIds.includes(assetId) || p.clips.some((c) => c.assetId === assetId);
+        if (!references) return p;
+        const cleaned: Project = {
+          ...p,
+          assetIds: p.assetIds.filter((id) => id !== assetId),
+          clips: detachClips ? p.clips.filter((c) => c.assetId !== assetId) : p.clips,
+        };
+        updatedProjects.push(cleaned);
+        return cleaned;
+      });
+      await Promise.all(updatedProjects.map((proj) => saveProject(proj)));
+
       set((s) => {
         const nextUrls = { ...s.assetUrlMap };
         delete nextUrls[assetId];
         return {
+          projects: nextProjects,
           assets: s.assets.filter((a) => a.id !== assetId),
           assetUrlMap: nextUrls,
         };
       });
+      setTimeout(() => revokeAssetUrl(assetId), 200);
       get().pushToast('info', `Removed "${asset.name}" from local library.`);
     },
 

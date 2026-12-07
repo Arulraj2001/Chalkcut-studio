@@ -31,6 +31,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = () => {
   const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
   const importMediaFiles = useEditorStore((s) => s.importMediaFiles);
   const renameAsset = useEditorStore((s) => s.renameAsset);
+  const getAssetUsageCount = useEditorStore((s) => s.getAssetUsageCount);
   const deleteAsset = useEditorStore((s) => s.deleteAsset);
   const addAssetAsClip = useEditorStore((s) => s.addAssetAsClip);
   const addIllustrationToActiveScene = useEditorStore((s) => s.addIllustrationToActiveScene);
@@ -42,6 +43,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = () => {
   const [previewAsset, setPreviewAsset] = useState<MediaAsset | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const filteredAssets = useMemo(() => {
@@ -268,15 +270,35 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = () => {
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteAsset(asset.id)}
-                        aria-label={`Delete ${asset.name}`}
-                        title="Delete asset"
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {confirmDeleteId === asset.id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void deleteAsset(asset.id, true);
+                            setConfirmDeleteId(null);
+                          }}
+                          aria-label={`Confirm delete ${asset.name}`}
+                          className="min-h-[30px] rounded-md bg-red-600 px-2 text-[10px] font-semibold text-white hover:bg-red-700"
+                        >
+                          Remove ({getAssetUsageCount(asset.id)})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (getAssetUsageCount(asset.id) > 0) {
+                              setConfirmDeleteId(asset.id);
+                            } else {
+                              void deleteAsset(asset.id, false);
+                            }
+                          }}
+                          aria-label={`Delete ${asset.name}`}
+                          title="Delete asset"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

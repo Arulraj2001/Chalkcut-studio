@@ -33,6 +33,7 @@ interface ExportModalProps {
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose }) => {
+  const assets = useEditorStore((s) => s.assets);
   const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
   const exportProjectBackup = useEditorStore((s) => s.exportProjectBackup);
   const pushToast = useEditorStore((s) => s.pushToast);
@@ -56,33 +57,71 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
     url: string;
     fileName: string;
     engineUsed: string;
+    fallbackReason?: string;
   } | null>(null);
   const [chapterFiles, setChapterFiles] = useState<
-    Array<{ label: string; url: string; fileName: string; sizeMb: string }>
+    Array<{ label: string; url: string; fileName: string; sizeMb: string; engineUsed?: string; fallbackReason?: string }>
   >([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const outputUrlRef = useRef<string | null>(null);
   const chapterUrlsRef = useRef<string[]>([]);
+  const wasOpenRef = useRef(false);
+  const lastProjectIdRef = useRef<string>(project.id);
+  const renderedVersionRef = useRef<number | null>(null);
+  const containerTouchedRef = useRef(false);
 
+  // Initialize settings and clear stale render state on reopen or project edits
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+
+    const openingFresh = !wasOpenRef.current || lastProjectIdRef.current !== project.id;
+    const projectEditedSinceRender =
+      renderedVersionRef.current !== null && renderedVersionRef.current !== project.updatedAt;
+
+    if (openingFresh) {
+      wasOpenRef.current = true;
+      lastProjectIdRef.current = project.id;
+      containerTouchedRef.current = false;
+      setResolution(project.settings.defaultExportResolution || '1080p');
+      setFps(project.settings.fps || 30);
+    }
+
+    if ((openingFresh || projectEditedSinceRender) && !isRendering) {
+      if (outputUrlRef.current) {
+        URL.revokeObjectURL(outputUrlRef.current);
+        outputUrlRef.current = null;
+      }
+      chapterUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      chapterUrlsRef.current = [];
+      setOutputFile(null);
+      setChapterFiles([]);
+      setProgress(null);
+      setExportError(null);
+      renderedVersionRef.current = null;
+    }
+  }, [open, project.id, project.updatedAt, project.settings.defaultExportResolution, project.settings.fps, isRendering]);
+
+  // Probe encoder capabilities whenever modal opens or target resolution changes
   useEffect(() => {
     if (!open) return;
-    setResolution(project.settings.defaultExportResolution || '1080p');
-    setFps(project.settings.fps || 30);
     let active = true;
     setCheckingCaps(true);
     void checkExportCapabilities(project, resolution).then((caps) => {
       if (!active) return;
       setCapabilities(caps);
       setCheckingCaps(false);
-      if (!caps.mp4.canRender && caps.webm.canRender) {
+      if (!containerTouchedRef.current && !caps.mp4.canRender && caps.webm.canRender) {
         setContainer('webm');
       }
     });
     return () => {
       active = false;
     };
-  }, [open, project, resolution]);
+  }, [open, resolution, project.settings.width, project.settings.height, project.settings.aspectRatio]);
 
   useEffect(() => {
     return () => {
@@ -92,12 +131,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
     };
   }, []);
 
+  const assetDurationById = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const a of assets) {
+      if (a.duration) map[a.id] = a.duration;
+    }
+    return map;
+  }, [assets]);
+
   if (!open) return null;
 
   const dims = computeExportDimensions(project, resolution);
   const durationSec = getProjectDuration(project);
   const totalFrames = secondsToFrames(durationSec, fps);
-  const chapters = computeProjectChapters(project, 600);
+  const chapters = computeProjectChapters(project, 600, assetDurationById);
   const isLongProject = durationSec >= 600;
   const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'educational-video';
 
@@ -121,6 +168,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
         const parts = await renderProjectChaptersInBrowser({
           project,
           assetUrlMap,
+          assetDurationById,
           resolution,
           fps,
           container,
@@ -138,8 +186,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
           url: URL.createObjectURL(p.blob),
           fileName: `${safeName}_part${idx + 1}_${resolution}.${p.extension}`,
           sizeMb: (p.blob.size / (1024 * 1024)).toFixed(2),
+          engineUsed: p.engineUsed,
+          fallbackReason: p.fallbackReason,
         }));
         chapterUrlsRef.current = built.map((b) => b.url);
+        renderedVersionRef.current = project.updatedAt;
         setChapterFiles(built);
         pushToast('success', `Rendered ${built.length} chapter parts locally.`);
       } else {
@@ -157,11 +208,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
         outputUrlRef.current = url;
         const fileName = `${safeName}_${resolution}.${result.extension}`;
 
+        renderedVersionRef.current = project.updatedAt;
         setOutputFile({
           blob: result.blob,
           url,
           fileName,
           engineUsed: result.engineUsed,
+          fallbackReason: result.fallbackReason,
         });
         pushToast('success', `Video rendered locally (${(result.blob.size / (1024 * 1024)).toFixed(2)} MB).`);
       }
@@ -247,7 +300,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
                 id="export-format"
                 disabled={isRendering}
                 value={container}
-                onChange={(e) => setContainer(e.target.value as ExportContainer)}
+                onChange={(e) => {
+                  containerTouchedRef.current = true;
+                  setContainer(e.target.value as ExportContainer);
+                }}
                 className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium"
               >
                 <option value="mp4">MP4 (H.264 / AAC)</option>
@@ -423,6 +479,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
                   </p>
                 </div>
               </div>
+              {outputFile.engineUsed === 'canvas-mediarecorder-fallback' && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  <strong>Browser Fallback Active:</strong> Exported via WebM MediaRecorder fallback
+                  {outputFile.fallbackReason ? ` (${outputFile.fallbackReason})` : ''}.
+                </div>
+              )}
               <video
                 src={outputFile.url}
                 controls

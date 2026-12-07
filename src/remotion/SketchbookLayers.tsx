@@ -457,9 +457,10 @@ export const SketchShapeRenderer: React.FC<{
               fill={p.fill && p.fill !== 'none' ? p.fill : 'none'}
               strokeLinecap="round"
               strokeLinejoin="round"
+              pathLength={1}
               style={
                 clampedDraw < 1
-                  ? { strokeDasharray: 2600, strokeDashoffset: 2600 * (1 - clampedDraw) }
+                  ? { strokeDasharray: 1, strokeDashoffset: 1 - clampedDraw }
                   : undefined
               }
             />
@@ -515,9 +516,10 @@ export const SketchShapeRenderer: React.FC<{
           fill={p.fill && p.fill !== 'none' ? p.fill : 'none'}
           strokeLinecap="round"
           strokeLinejoin="round"
+          pathLength={1}
           style={
             clampedDraw < 1
-              ? { strokeDasharray: 2400, strokeDashoffset: 2400 * (1 - clampedDraw) }
+              ? { strokeDasharray: 1, strokeDashoffset: 1 - clampedDraw }
               : undefined
           }
         />

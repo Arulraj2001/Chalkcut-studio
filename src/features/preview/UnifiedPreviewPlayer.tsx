@@ -11,9 +11,11 @@ import {
 import type { Clip, Project } from '../../types/project';
 import {
   evaluateClipAtTime,
+  evaluateSceneTransition,
   formatTimecode,
   framesToSeconds,
   getProjectDuration,
+  getSceneAtTime,
   secondsToFrames,
 } from '../../engine/timelineMath';
 import {
@@ -252,6 +254,28 @@ export const UnifiedPreviewPlayer: React.FC<UnifiedPreviewPlayerProps> = ({
     );
   }, [project.clips, project.tracks, currentSeconds]);
 
+  const activeScene = useMemo(
+    () => getSceneAtTime(project.scenes, currentSeconds),
+    [project.scenes, currentSeconds],
+  );
+  const transition = useMemo(
+    () =>
+      activeScene
+        ? evaluateSceneTransition(
+            activeScene.transitionIn,
+            Math.max(0, currentSeconds - activeScene.startTime),
+          )
+        : {
+            opacity: 1,
+            translateXPercent: 0,
+            scale: 1,
+            blackOverlayOpacity: 0,
+            outgoingTranslateXPercent: 0,
+            outgoingOpacity: 0,
+          },
+    [activeScene, currentSeconds],
+  );
+
   const startMove = (e: React.PointerEvent, clip: Clip) => {
     e.stopPropagation();
     const track = project.tracks.find((t) => t.id === clip.trackId);
@@ -300,7 +324,13 @@ export const UnifiedPreviewPlayer: React.FC<UnifiedPreviewPlayerProps> = ({
 
           {/* Interactive Bounding-Box Overlay when Paused */}
           {!isPlaying && (
-            <div className="pointer-events-none absolute inset-0">
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                transform: `translateX(${transition.translateXPercent}%) scale(${transition.scale})`,
+                transformOrigin: 'center center',
+              }}
+            >
               {activeVisualClips.map((clip) => {
                 const ev = evaluateClipAtTime(clip, currentSeconds);
                 const isSelected = selectedClipIds.includes(clip.id);

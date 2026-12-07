@@ -618,10 +618,29 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     </p>
                   ) : (
                     <div className="space-y-2 rounded-lg border border-blue-200 bg-white p-2.5">
-                      <label htmlFor="ttv-gemini-key" className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
-                        <KeyRound className="h-3.5 w-3.5 text-blue-600" />
-                        <span>Your Gemini API Key (Stored Locally)</span>
-                      </label>
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="ttv-gemini-key" className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
+                          <KeyRound className="h-3.5 w-3.5 text-blue-600" />
+                          <span>Your Gemini API Key (Stored Locally)</span>
+                        </label>
+                        {geminiApiKey.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGeminiApiKey('');
+                              try {
+                                localStorage.removeItem(GEMINI_KEY_STORAGE);
+                              } catch {
+                                // Ignore storage removal errors
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-600 hover:text-red-800"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Clear Key</span>
+                          </button>
+                        )}
+                      </div>
                       <input
                         id="ttv-gemini-key"
                         type="password"

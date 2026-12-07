@@ -274,6 +274,8 @@ export interface TransitionStyleResult {
   scale: number;
   clipPath?: string;
   blackOverlayOpacity: number;
+  outgoingTranslateXPercent: number;
+  outgoingOpacity: number;
 }
 
 export function evaluateSceneTransition(
@@ -281,19 +283,62 @@ export function evaluateSceneTransition(
   sceneLocalTime: number,
 ): TransitionStyleResult {
   if (transition.type === 'none' || transition.duration <= 0 || sceneLocalTime >= transition.duration) {
-    return { opacity: 1, translateXPercent: 0, scale: 1, blackOverlayOpacity: 0 };
+    return {
+      opacity: 1,
+      translateXPercent: 0,
+      scale: 1,
+      blackOverlayOpacity: 0,
+      outgoingTranslateXPercent: 0,
+      outgoingOpacity: 0,
+    };
   }
   const p = applyEasing(sceneLocalTime / transition.duration, 'ease-out');
   switch (transition.type) {
     case 'crossfade':
-      return { opacity: p, translateXPercent: 0, scale: 1, blackOverlayOpacity: 0 };
+      return {
+        opacity: p,
+        translateXPercent: 0,
+        scale: 1,
+        blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 1,
+      };
     case 'fade-black':
-      return { opacity: 1, translateXPercent: 0, scale: 1, blackOverlayOpacity: 1 - p };
+      return {
+        opacity: 1,
+        translateXPercent: 0,
+        scale: 1,
+        blackOverlayOpacity: 1 - p,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 0,
+      };
     case 'slide':
+      return {
+        opacity: 1,
+        translateXPercent: (1 - p) * 100,
+        scale: 1,
+        blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 1,
+      };
     case 'push':
-      return { opacity: 1, translateXPercent: (1 - p) * 100, scale: 1, blackOverlayOpacity: 0 };
+      return {
+        opacity: 1,
+        translateXPercent: (1 - p) * 100,
+        scale: 1,
+        blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: -p * 100,
+        outgoingOpacity: 1,
+      };
     case 'zoom':
-      return { opacity: p, translateXPercent: 0, scale: 0.86 + 0.14 * p, blackOverlayOpacity: 0 };
+      return {
+        opacity: p,
+        translateXPercent: 0,
+        scale: 0.86 + 0.14 * p,
+        blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 1,
+      };
     case 'wipe':
       return {
         opacity: 1,
@@ -301,9 +346,18 @@ export function evaluateSceneTransition(
         scale: 1,
         clipPath: `inset(0 ${(1 - p) * 100}% 0 0)`,
         blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 1,
       };
     default:
-      return { opacity: 1, translateXPercent: 0, scale: 1, blackOverlayOpacity: 0 };
+      return {
+        opacity: 1,
+        translateXPercent: 0,
+        scale: 1,
+        blackOverlayOpacity: 0,
+        outgoingTranslateXPercent: 0,
+        outgoingOpacity: 0,
+      };
   }
 }
 
@@ -359,14 +413,65 @@ export function computeSnapTime(
 }
 
 export function sanitizeSvgMarkup(rawSvg: string): string {
-  // Strip script tags, foreignObject, iframe, event handler attributes, and javascript: URIs
-  return rawSvg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
-    .replace(/data:text\/html/gi, '');
+  const regexClean = (input: string) =>
+    input
+      .replace(/<script[\s\S]*?(?:\/>|<\/script>)/gi, '')
+      .replace(/<foreignObject[\s\S]*?(?:\/>|<\/foreignObject>)/gi, '')
+      .replace(/<iframe[\s\S]*?(?:\/>|<\/iframe>)/gi, '')
+      .replace(/<(?:object|embed|meta|link|base)[\s\S]*?(?:\/>|<\/(?:object|embed|meta|link|base)>)/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(?:javascript|vbscript)\s*:/gi, '')
+      .replace(/data\s*:\s*text\/html/gi, '');
+
+  if (typeof DOMParser !== 'undefined' && typeof XMLSerializer !== 'undefined') {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
+      if (doc.querySelector('parsererror')) {
+        return regexClean(rawSvg);
+      }
+      const forbiddenTags = new Set([
+        'script',
+        'foreignobject',
+        'iframe',
+        'object',
+        'embed',
+        'link',
+        'meta',
+        'base',
+        'animate',
+        'set',
+      ]);
+      const walk = (el: Element) => {
+        for (const child of Array.from(el.children)) {
+          if (forbiddenTags.has(child.localName.toLowerCase())) {
+            child.remove();
+          } else {
+            walk(child);
+          }
+        }
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          const val = attr.value.replace(/[\u0000-\u0020\u00A0]+/g, '').toLowerCase();
+          if (
+            name.startsWith('on') ||
+            ((name === 'href' || name === 'xlink:href' || name === 'src') &&
+              (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html')))
+          ) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      };
+      if (doc.documentElement) {
+        walk(doc.documentElement);
+      }
+      return new XMLSerializer().serializeToString(doc.documentElement);
+    } catch {
+      return regexClean(rawSvg);
+    }
+  }
+
+  return regexClean(rawSvg);
 }
 
 export function validatePortableProject(raw: unknown): { ok: true; bundle: PortableProjectBundle } | { ok: false; error: string } {

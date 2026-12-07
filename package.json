@@ -14,6 +14,7 @@
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@mintplex-labs/piper-tts-web": "^1.0.5",
+    "@remotion/media": "^4.0.548",
     "@remotion/player": "^4.0.548",
     "@remotion/web-renderer": "^4.0.548",
     "@tailwindcss/vite": "^4.3.3",

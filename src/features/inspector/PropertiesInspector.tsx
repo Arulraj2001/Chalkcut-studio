@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
+  Crop,
   Diamond,
+  ImagePlus,
   Mic,
   Play,
   RefreshCw,
@@ -23,6 +25,7 @@ import {
   type TextAnimationPreset,
   type TransitionType,
 } from '../../types/project';
+import { EDUCATIONAL_ILLUSTRATIONS } from '../../data/templates';
 import { createId, framesToSeconds, roundTime } from '../../engine/timelineMath';
 import {
   CURATED_VOICE_MODELS,
@@ -92,12 +95,18 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
   const activeSceneId = useEditorStore((s) => s.activeSceneId);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const currentFrame = useEditorStore((s) => s.currentFrame);
+  const assets = useEditorStore((s) => s.assets);
   const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
   const updateScene = useEditorStore((s) => s.updateScene);
   const relayoutScene = useEditorStore((s) => s.relayoutScene);
   const regenerateSceneNarration = useEditorStore((s) => s.regenerateSceneNarration);
   const pushToast = useEditorStore((s) => s.pushToast);
   const updateClip = useEditorStore((s) => s.updateClip);
+  const batchUpdateSelectedClips = useEditorStore((s) => s.batchUpdateSelectedClips);
+  const replaceClipAsset = useEditorStore((s) => s.replaceClipAsset);
+  const replaceClipInlineImage = useEditorStore((s) => s.replaceClipInlineImage);
+  const importMediaFiles = useEditorStore((s) => s.importMediaFiles);
+  const replaceFileRef = useRef<HTMLInputElement>(null);
   const moveOrResizeClip = useEditorStore((s) => s.moveOrResizeClip);
   const splitSelectedClipAtPlayhead = useEditorStore((s) => s.splitSelectedClipAtPlayhead);
   const duplicateSelectedClips = useEditorStore((s) => s.duplicateSelectedClips);
@@ -563,6 +572,26 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
 
       {/* Tab Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+        {selectedClipIds.length > 1 && (
+          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-bold text-blue-950">
+              <span>Batch Actions ({selectedClipIds.length} clips selected)</span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px]">
+              <label className="text-blue-900 shrink-0">Opacity</label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={selectedClip.transform.opacity}
+                onChange={(e) => batchUpdateSelectedClips({ opacity: Number(e.target.value) })}
+                className="w-full accent-blue-600"
+              />
+            </div>
+          </div>
+        )}
+
         {/* Timing Inputs (always helpful) */}
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -753,27 +782,46 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
               </div>
             )}
 
-            {selectedClip.type === 'shape' && selectedClip.shapeStyle && (
+            {(selectedClip.type === 'shape' || selectedClip.type === 'overlay') && selectedClip.shapeStyle && (
               <div className="space-y-3 border-t border-slate-200 pt-3">
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600">Fill Color</label>
-                    <input
-                      type="color"
-                      value={selectedClip.shapeStyle.fill}
-                      onChange={(e) =>
-                        updateClip(selectedClip.id, {
-                          shapeStyle: { ...selectedClip.shapeStyle!, fill: e.target.value },
-                        })
-                      }
-                      className="mt-1 h-9 w-full cursor-pointer rounded border border-slate-300 p-0.5"
-                    />
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        aria-label="Shape fill color"
+                        value={/^#[0-9a-f]{6}$/i.test(selectedClip.shapeStyle.fill) ? selectedClip.shapeStyle.fill : '#DBEAFE'}
+                        onChange={(e) =>
+                          updateClip(selectedClip.id, {
+                            shapeStyle: { ...selectedClip.shapeStyle!, fill: e.target.value },
+                          })
+                        }
+                        className="h-9 w-10 cursor-pointer rounded border border-slate-300 p-0.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateClip(selectedClip.id, {
+                            shapeStyle: { ...selectedClip.shapeStyle!, fill: 'transparent' },
+                          })
+                        }
+                        className={`min-h-[34px] rounded border px-2 text-[11px] ${
+                          selectedClip.shapeStyle.fill === 'transparent'
+                            ? 'border-blue-600 bg-blue-50 text-blue-700 font-semibold'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        None
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600">Border Color</label>
                     <input
                       type="color"
-                      value={selectedClip.shapeStyle.stroke}
+                      aria-label="Shape border color"
+                      value={/^#[0-9a-f]{6}$/i.test(selectedClip.shapeStyle.stroke) ? selectedClip.shapeStyle.stroke : '#0F172A'}
                       onChange={(e) =>
                         updateClip(selectedClip.id, {
                           shapeStyle: { ...selectedClip.shapeStyle!, stroke: e.target.value },
@@ -872,6 +920,131 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                     </select>
                   </div>
                 )}
+              </div>
+            )}
+
+            {(selectedClip.type === 'image' || selectedClip.type === 'video') && (
+              <div className="space-y-3 border-t border-slate-200 pt-3">
+                {selectedClip.type === 'image' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold text-slate-900">Replace Image / Diagram</h4>
+                      <button
+                        type="button"
+                        onClick={() => replaceFileRef.current?.click()}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>Upload New</span>
+                      </button>
+                      <input
+                        ref={replaceFileRef}
+                        type="file"
+                        accept="image/*,.svg"
+                        onChange={async (e) => {
+                          const files = e.target.files;
+                          if (files && files.length > 0) {
+                            const uploaded = await importMediaFiles(files);
+                            if (uploaded[0]) {
+                              replaceClipAsset(selectedClip.id, uploaded[0]);
+                            }
+                          }
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                        aria-label="Upload replacement image file"
+                      />
+                    </div>
+
+                    <select
+                      aria-label="Replace from library or built-in illustrations"
+                      value=""
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        if (val.startsWith('asset:')) {
+                          const target = assets.find((a) => a.id === val.slice(6));
+                          if (target) replaceClipAsset(selectedClip.id, target);
+                        } else if (val.startsWith('ill:')) {
+                          const ill = EDUCATIONAL_ILLUSTRATIONS.find((i) => i.id === val.slice(4));
+                          if (ill) replaceClipInlineImage(selectedClip.id, ill.name, ill.dataUrl);
+                        }
+                      }}
+                      className="w-full min-h-[36px] rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
+                    >
+                      <option value="">Choose from Library / Illustrations...</option>
+                      {assets
+                        .filter((a) => a.type === 'image' || a.type === 'illustration')
+                        .map((a) => (
+                          <option key={a.id} value={`asset:${a.id}`}>
+                            Library: {a.name}
+                          </option>
+                        ))}
+                      {EDUCATIONAL_ILLUSTRATIONS.map((ill) => (
+                        <option key={ill.id} value={`ill:${ill.id}`}>
+                          Illustration: {ill.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <Crop className="h-3.5 w-3.5 text-blue-600" />
+                      <span>Crop Edges (%)</span>
+                    </h4>
+                    {(selectedClip.transform.crop.top > 0 ||
+                      selectedClip.transform.crop.right > 0 ||
+                      selectedClip.transform.crop.bottom > 0 ||
+                      selectedClip.transform.crop.left > 0) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateClip(selectedClip.id, {
+                            transform: {
+                              ...selectedClip.transform,
+                              crop: { top: 0, right: 0, bottom: 0, left: 0 },
+                            },
+                          })
+                        }
+                        className="text-[11px] font-medium text-blue-600 hover:text-blue-800"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['top', 'bottom', 'left', 'right'] as const).map((edge) => (
+                      <div key={edge}>
+                        <label className="block text-[11px] font-medium capitalize text-slate-600">
+                          {edge} ({selectedClip.transform.crop[edge]}%)
+                        </label>
+                        <input
+                          type="range"
+                          aria-label={`Crop ${edge}`}
+                          min={0}
+                          max={45}
+                          step={1}
+                          value={selectedClip.transform.crop[edge]}
+                          onChange={(e) =>
+                            updateClip(selectedClip.id, {
+                              transform: {
+                                ...selectedClip.transform,
+                                crop: {
+                                  ...selectedClip.transform.crop,
+                                  [edge]: Number(e.target.value),
+                                },
+                              },
+                            })
+                          }
+                          className="mt-1 w-full accent-blue-600"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1051,6 +1224,7 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                   <option value="scale">Scale</option>
                   <option value="rotation">Rotation</option>
                   <option value="opacity">Opacity</option>
+                  {selectedClip.type === 'video' && <option value="volume">Volume</option>}
                 </select>
                 <select
                   aria-label="Keyframe easing"
@@ -1317,6 +1491,54 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                 className="h-4 w-4 accent-blue-600"
               />
             </label>
+
+            {selectedClip.type === 'audio' && (
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">Volume Keyframes</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      upsertKeyframe(selectedClip.id, {
+                        id: createId('kf'),
+                        time: Math.min(selectedClip.duration, Math.max(0, localTime)),
+                        property: 'volume',
+                        value: selectedClip.audio.volume,
+                        easing: 'ease-in-out',
+                      })
+                    }
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <Diamond className="h-3 w-3" />
+                    <span>+ Vol @ {localTime.toFixed(1)}s</span>
+                  </button>
+                </div>
+                {selectedClip.keyframes
+                  .filter((k) => k.property === 'volume')
+                  .map((kf) => (
+                    <div
+                      key={kf.id}
+                      className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => seekToSeconds(selectedClip.startTime + kf.time)}
+                        className="font-mono tabular-nums text-slate-800 hover:text-blue-600"
+                      >
+                        vol {Math.round(kf.value * 100)}% @ {kf.time.toFixed(2)}s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeKeyframe(selectedClip.id, kf.id)}
+                        aria-label={`Remove volume keyframe at ${kf.time}s`}
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
 
             {selectedClip.ttsMeta && (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">

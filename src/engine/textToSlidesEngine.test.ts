@@ -190,11 +190,27 @@ test('computeProjectChapters splits long projects cleanly on scene boundaries', 
     language: 'en',
     interSlidePauseSec: 0.5,
   });
-  // Force maxChapterSeconds = 12s to verify multi-chapter partitioning
-  const chapters = computeProjectChapters(project, 12);
+  // Force maxChapterSeconds = 12s with looped BGM clip to verify modulo trimStart
+  const firstClip = project.clips[0];
+  project.clips.push({
+    ...firstClip,
+    id: 'bgm_loop_test',
+    sceneId: undefined,
+    trackId: 'A2',
+    type: 'audio',
+    assetId: 'asset_bgm_6s',
+    startTime: 0,
+    duration: 200,
+    trimStart: 0,
+    audio: { volume: 0.35, fadeIn: 0.2, fadeOut: 0.2, muted: false, loop: true },
+  });
+  const chapters = computeProjectChapters(project, 12, { asset_bgm_6s: 6 });
   assert.ok(chapters.length >= 2);
   for (const ch of chapters) {
     assert.equal(ch.projectSlice.scenes[0].startTime, 0);
     assert.ok(ch.projectSlice.clips.length > 0);
+    const bgm = ch.projectSlice.clips.find((c) => c.id === 'bgm_loop_test');
+    assert.ok(bgm !== undefined);
+    assert.ok(bgm.trimStart >= 0 && bgm.trimStart < 6);
   }
 });

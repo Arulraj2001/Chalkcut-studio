@@ -176,19 +176,31 @@ test('computeSnapTime snaps to nearest boundary within threshold', () => {
   assert.equal(computeSnapTime(4.5, [0, 5, 10], 0.15), 4.5);
 });
 
-test('evaluateSceneTransition handles wipe and fade-black', () => {
+test('evaluateSceneTransition handles wipe, fade-black, and slide vs push outgoing offsets', () => {
   const wipe = evaluateSceneTransition({ type: 'wipe', duration: 1 }, 0.5);
   assert.ok(wipe.clipPath?.includes('inset('));
+  assert.equal(wipe.outgoingOpacity, 1);
+
   const fadeBlack = evaluateSceneTransition({ type: 'fade-black', duration: 1 }, 0);
   assert.equal(fadeBlack.blackOverlayOpacity, 1);
+
+  const slide = evaluateSceneTransition({ type: 'slide', duration: 1 }, 0.5);
+  assert.equal(slide.outgoingTranslateXPercent, 0);
+  assert.ok(slide.translateXPercent > 0);
+
+  const push = evaluateSceneTransition({ type: 'push', duration: 1 }, 0.5);
+  assert.ok(push.outgoingTranslateXPercent < 0);
+  assert.ok(push.translateXPercent > 0);
 });
 
-test('sanitizeSvgMarkup removes script tags and inline event handlers', () => {
-  const dirty = '<svg onload="alert(1)"><script>evil()</script><circle cx="10" cy="10" r="5" onclick="bad()" /></svg>';
+test('sanitizeSvgMarkup removes script tags, foreignObject, inline handlers, and javascript URIs', () => {
+  const dirty = '<svg onload="alert(1)"><script>evil()</script><script /><foreignObject><div>hi</div></foreignObject><a href="javascript:alert(2)"><circle cx="10" cy="10" r="5" onclick="bad()" /></a></svg>';
   const clean = sanitizeSvgMarkup(dirty);
   assert.ok(!clean.includes('<script'));
+  assert.ok(!clean.includes('<foreignObject'));
   assert.ok(!clean.includes('onload'));
   assert.ok(!clean.includes('onclick'));
+  assert.ok(!clean.includes('javascript:'));
   assert.ok(clean.includes('<circle'));
 });
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Info, AlertCircle, X } from 'lucide-react';
-import { useActiveProject, useEditorStore } from './store/useEditorStore';
+import { flushPendingAutosave, useActiveProject, useEditorStore } from './store/useEditorStore';
 import { DashboardView } from './features/dashboard/DashboardView';
 import { WorkspaceHeader } from './features/shell/WorkspaceHeader';
 import { SimpleSceneEditor } from './features/simple-mode/SimpleSceneEditor';
@@ -23,6 +23,13 @@ export default function App() {
 
   useEffect(() => {
     void hydrate();
+    const onFlush = () => flushPendingAutosave();
+    window.addEventListener('pagehide', onFlush);
+    window.addEventListener('beforeunload', onFlush);
+    return () => {
+      window.removeEventListener('pagehide', onFlush);
+      window.removeEventListener('beforeunload', onFlush);
+    };
   }, [hydrate]);
 
   // Global editor keyboard shortcuts (ignored when typing inside inputs/textareas)
@@ -40,7 +47,11 @@ export default function App() {
       const state = useEditorStore.getState();
       if (!state.activeProjectId) return;
 
-      if (e.code === 'Space') {
+      if (e.key === 'Escape') {
+        if (state.selectedClipIds.length > 0) {
+          state.setSelectedClipIds([]);
+        }
+      } else if (e.code === 'Space') {
         e.preventDefault();
         state.setIsPlaying(!state.isPlaying);
       } else if (e.key === ',') {
