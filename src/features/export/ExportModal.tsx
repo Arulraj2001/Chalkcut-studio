@@ -1,0 +1,514 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Download,
+  Film,
+  Layers,
+  Loader2,
+  ShieldCheck,
+  Terminal,
+  X,
+} from 'lucide-react';
+import type { Project } from '../../types/project';
+import {
+  checkExportCapabilities,
+  computeExportDimensions,
+  computeProjectChapters,
+  renderProjectChaptersInBrowser,
+  renderProjectInBrowser,
+  type ExportCapabilities,
+  type ExportContainer,
+  type ExportProgressState,
+  type ExportResolution,
+} from '../../engine/exportEngine';
+import { formatDurationShort, getProjectDuration, secondsToFrames } from '../../engine/timelineMath';
+import { useEditorStore } from '../../store/useEditorStore';
+
+interface ExportModalProps {
+  open: boolean;
+  project: Project;
+  onClose: () => void;
+}
+
+export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose }) => {
+  const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
+  const exportProjectBackup = useEditorStore((s) => s.exportProjectBackup);
+  const pushToast = useEditorStore((s) => s.pushToast);
+
+  const [resolution, setResolution] = useState<ExportResolution>(
+    project.settings.defaultExportResolution || '1080p',
+  );
+  const [container, setContainer] = useState<ExportContainer>('mp4');
+  const [fps, setFps] = useState<number>(project.settings.fps || 30);
+  const [capabilities, setCapabilities] = useState<ExportCapabilities | null>(null);
+  const [checkingCaps, setCheckingCaps] = useState(false);
+
+  const [chapterMode, setChapterMode] = useState(false);
+  const [showCliHelper, setShowCliHelper] = useState(false);
+
+  const [isRendering, setIsRendering] = useState(false);
+  const [progress, setProgress] = useState<ExportProgressState | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [outputFile, setOutputFile] = useState<{
+    blob: Blob;
+    url: string;
+    fileName: string;
+    engineUsed: string;
+  } | null>(null);
+  const [chapterFiles, setChapterFiles] = useState<
+    Array<{ label: string; url: string; fileName: string; sizeMb: string }>
+  >([]);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const outputUrlRef = useRef<string | null>(null);
+  const chapterUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    setResolution(project.settings.defaultExportResolution || '1080p');
+    setFps(project.settings.fps || 30);
+    let active = true;
+    setCheckingCaps(true);
+    void checkExportCapabilities(project, resolution).then((caps) => {
+      if (!active) return;
+      setCapabilities(caps);
+      setCheckingCaps(false);
+      if (!caps.mp4.canRender && caps.webm.canRender) {
+        setContainer('webm');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, project, resolution]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
+      chapterUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, []);
+
+  if (!open) return null;
+
+  const dims = computeExportDimensions(project, resolution);
+  const durationSec = getProjectDuration(project);
+  const totalFrames = secondsToFrames(durationSec, fps);
+  const chapters = computeProjectChapters(project, 600);
+  const isLongProject = durationSec >= 600;
+  const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'educational-video';
+
+  const handleStartExport = async () => {
+    setExportError(null);
+    if (outputUrlRef.current) {
+      URL.revokeObjectURL(outputUrlRef.current);
+      outputUrlRef.current = null;
+    }
+    chapterUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    chapterUrlsRef.current = [];
+    setChapterFiles([]);
+    setOutputFile(null);
+    setIsRendering(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      if (chapterMode) {
+        const parts = await renderProjectChaptersInBrowser({
+          project,
+          assetUrlMap,
+          resolution,
+          fps,
+          container,
+          maxChapterSeconds: 600,
+          signal: controller.signal,
+          onChapterProgress: ({ chapterIndex, chapterCount, chapterLabel, state }) => {
+            setProgress({
+              ...state,
+              message: `[Chapter ${chapterIndex + 1}/${chapterCount}: ${chapterLabel}] ${state.message}`,
+            });
+          },
+        });
+        const built = parts.map((p, idx) => ({
+          label: p.label,
+          url: URL.createObjectURL(p.blob),
+          fileName: `${safeName}_part${idx + 1}_${resolution}.${p.extension}`,
+          sizeMb: (p.blob.size / (1024 * 1024)).toFixed(2),
+        }));
+        chapterUrlsRef.current = built.map((b) => b.url);
+        setChapterFiles(built);
+        pushToast('success', `Rendered ${built.length} chapter parts locally.`);
+      } else {
+        const result = await renderProjectInBrowser({
+          project,
+          assetUrlMap,
+          resolution,
+          fps,
+          container,
+          signal: controller.signal,
+          onProgress: setProgress,
+        });
+
+        const url = URL.createObjectURL(result.blob);
+        outputUrlRef.current = url;
+        const fileName = `${safeName}_${resolution}.${result.extension}`;
+
+        setOutputFile({
+          blob: result.blob,
+          url,
+          fileName,
+          engineUsed: result.engineUsed,
+        });
+        pushToast('success', `Video rendered locally (${(result.blob.size / (1024 * 1024)).toFixed(2)} MB).`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Browser video render failed.';
+      setExportError(msg);
+      setProgress(null);
+    } finally {
+      setIsRendering(false);
+      abortRef.current = null;
+    }
+  };
+
+  const handleCancelExport = () => {
+    abortRef.current?.abort();
+    setIsRendering(false);
+    setProgress(null);
+  };
+
+  const triggerDownload = () => {
+    if (!outputFile) return;
+    const a = document.createElement('a');
+    a.href = outputFile.url;
+    a.download = outputFile.fileName;
+    a.click();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="export-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-xl my-auto">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <Film className="h-5 w-5 text-blue-600" />
+            <div>
+              <h2 id="export-modal-title" className="text-lg font-bold text-slate-900">
+                Export Video Locally
+              </h2>
+              <p className="text-xs text-slate-500 tabular-nums">
+                {dims.width} × {dims.height} · {fps} FPS · {formatDurationShort(durationSec)} ({totalFrames} frames)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isRendering}
+            onClick={onClose}
+            aria-label="Close export modal"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {/* Export Options */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label htmlFor="export-resolution" className="block text-xs font-semibold text-slate-700">
+                Resolution
+              </label>
+              <select
+                id="export-resolution"
+                disabled={isRendering}
+                value={resolution}
+                onChange={(e) => setResolution(e.target.value as ExportResolution)}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium"
+              >
+                <option value="1080p">1080p Full HD</option>
+                <option value="720p">720p HD (Faster)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="export-format" className="block text-xs font-semibold text-slate-700">
+                Container Format
+              </label>
+              <select
+                id="export-format"
+                disabled={isRendering}
+                value={container}
+                onChange={(e) => setContainer(e.target.value as ExportContainer)}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium"
+              >
+                <option value="mp4">MP4 (H.264 / AAC)</option>
+                <option value="webm">WebM (VP8/VP9 / Opus)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="export-fps" className="block text-xs font-semibold text-slate-700">
+                Frame Rate
+              </label>
+              <select
+                id="export-fps"
+                disabled={isRendering}
+                value={fps}
+                onChange={(e) => setFps(Number(e.target.value))}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium tabular-nums"
+              >
+                <option value={30}>30 FPS</option>
+                <option value={24}>24 FPS</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Chaptered & Long-Video (1-4+ hr) Options */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 text-xs">
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-blue-600 shrink-0" />
+                <div>
+                  <span className="font-bold text-slate-900">
+                    Chunked Chapter Export ({chapters.length} {chapters.length === 1 ? 'part' : 'parts'})
+                  </span>
+                  <p className="text-[11px] text-slate-500">
+                    {isLongProject
+                      ? 'Recommended for 10+ min videos: renders <=10 min chapters sequentially to avoid browser RAM limits.'
+                      : 'Split export into <=10 min scene chapters for safer memory usage.'}
+                  </p>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={isRendering}
+                checked={chapterMode}
+                onChange={(e) => setChapterMode(e.target.checked)}
+                className="h-4 w-4 accent-blue-600"
+              />
+            </label>
+
+            <div className="border-t border-slate-200 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCliHelper(!showCliHelper)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                <span>{showCliHelper ? 'Hide' : 'Rendering a 1–4+ hour video? Use Local Desktop CLI'}</span>
+              </button>
+
+              {showCliHelper && (
+                <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-[11px] text-slate-600">
+                  <p>
+                    For multi-hour lectures/documentaries with zero browser memory limits, export your
+                    portable bundle and run ChalkCut&apos;s chunked Node + FFmpeg renderer:
+                  </p>
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-slate-900 px-2.5 py-2 font-mono text-[11px] text-slate-100">
+                    <span className="truncate">npm run render:local -- &quot;{safeName}.chalkcut.json&quot;</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(`npm run render:local -- "${safeName}.chalkcut.json"`);
+                        pushToast('success', 'Copied local render command.');
+                      }}
+                      aria-label="Copy CLI command"
+                      className="shrink-0 text-slate-300 hover:text-white"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void exportProjectBackup(project.id)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download {safeName}.chalkcut.json</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Browser Capability Check */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-800">Browser Encoder Compatibility</span>
+              {checkingCaps && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
+            </div>
+
+            {capabilities && (
+              <div className="mt-2 space-y-1.5 text-slate-600">
+                <div className="flex items-center justify-between">
+                  <span>Remotion Web Renderer (MP4 / H.264)</span>
+                  <span className={capabilities.mp4.canRender ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>
+                    {capabilities.mp4.canRender
+                      ? `Supported (${capabilities.mp4.resolvedVideoCodec ?? 'h264'})`
+                      : 'Unavailable — WebM fallback ready'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Remotion Web Renderer (WebM)</span>
+                  <span className={capabilities.webm.canRender ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>
+                    {capabilities.webm.canRender
+                      ? `Supported (${capabilities.webm.resolvedVideoCodec ?? 'vp8'})`
+                      : capabilities.mediaRecorderWebmFallback
+                        ? 'Canvas MediaRecorder WebM fallback'
+                        : 'Unavailable'}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Real Render Progress */}
+          {progress && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold text-blue-950">
+                <span>{progress.message}</span>
+                <span className="font-mono tabular-nums">{Math.round(progress.progress * 100)}%</span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-blue-200">
+                <div
+                  className="h-full bg-blue-600 transition-all duration-150"
+                  style={{ width: `${Math.max(2, Math.round(progress.progress * 100))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-blue-800 tabular-nums">
+                <span>
+                  Frames: {progress.encodedFrames} / {progress.totalFrames}
+                </span>
+                <span>
+                  {progress.estimatedMsRemaining !== null && progress.estimatedMsRemaining > 0
+                    ? `Est. remaining: ${(progress.estimatedMsRemaining / 1000).toFixed(1)}s`
+                    : progress.engineUsed === 'remotion-web-renderer'
+                      ? 'Engine: Remotion WebCodecs'
+                      : 'Engine: Local WebM Encoder'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Error Alert */}
+          {exportError && (
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+              <div>
+                <p className="font-semibold">Export did not complete</p>
+                <p className="mt-0.5">{exportError}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Success Download Card */}
+          {outputFile && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-900">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                <div>
+                  <p className="text-sm font-bold">Video Ready to Download</p>
+                  <p className="text-xs text-emerald-800 tabular-nums">
+                    {outputFile.fileName} · {(outputFile.blob.size / (1024 * 1024)).toFixed(2)} MB ·
+                    Rendered 100% locally ({outputFile.engineUsed})
+                  </p>
+                </div>
+              </div>
+              <video
+                src={outputFile.url}
+                controls
+                className="mx-auto max-h-44 max-w-full rounded-lg border border-slate-200 bg-slate-950"
+              />
+              <button
+                type="button"
+                onClick={triggerDownload}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download {outputFile.fileName}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Chapter Batch Download List */}
+          {chapterFiles.length > 0 && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-emerald-900">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                <p className="text-sm font-bold">
+                  {chapterFiles.length} Chapter {chapterFiles.length === 1 ? 'File' : 'Files'} Ready
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                {chapterFiles.map((ch) => (
+                  <a
+                    key={ch.fileName}
+                    href={ch.url}
+                    download={ch.fileName}
+                    className="flex items-center justify-between rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100/50"
+                  >
+                    <span className="truncate">{ch.label}</span>
+                    <span className="ml-2 inline-flex items-center gap-1 shrink-0 font-mono text-[11px]">
+                      {ch.sizeMb} MB <Download className="h-3.5 w-3.5" />
+                    </span>
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Privacy & Remotion Licensing Note */}
+          <div className="flex items-start gap-2 text-[11px] text-slate-500 leading-relaxed">
+            <ShieldCheck className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
+            <p>
+              Rendering runs entirely on your device using WebCodecs / Remotion Web Renderer—no
+              frames or audio are uploaded. Keep this tab open during export. For commercial
+              deployments by teams of 4+ people, review Remotion&apos;s Company License terms in the
+              project README.
+            </p>
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex shrink-0 items-center justify-end gap-3 border-t border-slate-200 px-6 py-4">
+          {isRendering ? (
+            <button
+              type="button"
+              onClick={handleCancelExport}
+              className="min-h-[44px] rounded-lg border border-red-200 bg-red-50 px-4 text-sm font-semibold text-red-700 hover:bg-red-100"
+            >
+              Cancel Render
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleStartExport()}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                <Film className="h-4 w-4" />
+                <span>{outputFile ? 'Render Again' : 'Start Browser Render'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

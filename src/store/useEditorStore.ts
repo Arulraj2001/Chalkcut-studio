@@ -1,0 +1,1502 @@
+import { create } from 'zustand';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  DEFAULT_VISUAL_EFFECTS,
+  type AspectRatio,
+  type Clip,
+  type EditorMode,
+  type Keyframe,
+  type MediaAsset,
+  type Project,
+  type ProjectSettings,
+  type Scene,
+  type ShapeKind,
+  type SlideLayoutKind,
+  type TrackRole,
+  type TtsMetadata,
+} from '../types/project';
+import {
+  applyStaggeredTimingToClips,
+  buildProjectFromDeckPlan,
+  relayoutSceneClips,
+} from '../engine/notebookLayoutBuilder';
+import { generatePiperNarration } from '../engine/piperTtsEngine';
+import type { ContentLanguage, GeneratedDeckPlan } from '../engine/textToSlidesEngine';
+import {
+  createId,
+  framesToSeconds,
+  getProjectDuration,
+  getSceneAtTime,
+  MIN_CLIP_DURATION,
+  MIN_SCENE_DURATION,
+  recalculateSceneTimings,
+  roundTime,
+  secondsToFrames,
+  splitClipAtTime,
+} from '../engine/timelineMath';
+import {
+  buildSceneFromTemplate,
+  createEmptyProject,
+  makeIllustrationClip,
+  makeShapeClip,
+  makeTextClip,
+  PROJECT_TEMPLATES,
+  type SceneTemplateKind,
+} from '../data/templates';
+import {
+  deleteMediaAssetRecord,
+  deleteProjectRecord,
+  exportProjectToPortableBundle,
+  importLocalFileAsAsset,
+  importProjectFromPortableFile,
+  listMediaAssets,
+  listProjects,
+  resolveAssetUrl,
+  revokeAssetUrl,
+  saveGeneratedAudioBlobAsAsset,
+  saveMediaAsset,
+  saveProject,
+} from '../storage/localStorageManager';
+
+export interface ToastNotice {
+  id: string;
+  kind: 'info' | 'success' | 'error';
+  message: string;
+}
+
+const MAX_HISTORY = 40;
+const ACTIVE_PROJECT_SESSION_KEY = 'chalkcut_last_open_project_id';
+
+let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+interface EditorState {
+  isHydrated: boolean;
+  storageError: string | null;
+  projects: Project[];
+  assets: MediaAsset[];
+  assetUrlMap: Record<string, string>;
+
+  // Active workspace state
+  activeProjectId: string | null;
+  editorMode: EditorMode;
+  activeSceneId: string | null;
+  selectedClipIds: string[];
+  currentFrame: number;
+  isPlaying: boolean;
+  timelineZoom: number; // pixels per second (30..240)
+  snapEnabled: boolean;
+  autosaveStatus: 'saved' | 'saving' | 'error';
+
+  // Undo / Redo stacks for active project
+  past: Project[];
+  future: Project[];
+
+  // UI feedback
+  toasts: ToastNotice[];
+
+  // Lifecycle
+  hydrate: () => Promise<void>;
+  pushToast: (kind: ToastNotice['kind'], message: string) => void;
+  dismissToast: (id: string) => void;
+
+  // Project management
+  createProject: (params: {
+    name: string;
+    aspectRatio: AspectRatio;
+    fps: number;
+    backgroundColor: string;
+    resolutionScale?: '1080p' | '720p';
+    templateId?: string;
+  }) => Promise<Project>;
+  openProject: (projectId: string) => void;
+  closeProject: () => void;
+  renameProject: (projectId: string, name: string) => Promise<void>;
+  duplicateProject: (projectId: string) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<void>;
+  updateProjectSettings: (partial: Partial<ProjectSettings> & { name?: string; description?: string }) => void;
+  exportProjectBackup: (projectId: string) => Promise<void>;
+  importProjectBackup: (file: File) => Promise<void>;
+
+  // Mode & Playback
+  setEditorMode: (mode: EditorMode) => void;
+  setActiveSceneId: (sceneId: string) => void;
+  setSelectedClipIds: (ids: string[]) => void;
+  toggleClipSelection: (clipId: string, additive: boolean) => void;
+  setCurrentFrame: (frame: number) => void;
+  seekToSeconds: (seconds: number) => void;
+  setIsPlaying: (playing: boolean) => void;
+  setTimelineZoom: (zoom: number) => void;
+  setSnapEnabled: (enabled: boolean) => void;
+
+  // Undo / Redo
+  undo: () => void;
+  redo: () => void;
+  pushHistorySnapshot: (beforeProject: Project) => void;
+
+  // Scene mutations (shared model)
+  addSceneFromTemplate: (kind: SceneTemplateKind) => void;
+  duplicateScene: (sceneId: string) => void;
+  deleteScene: (sceneId: string) => void;
+  reorderScene: (sceneId: string, direction: -1 | 1) => void;
+  updateScene: (sceneId: string, patch: Partial<Scene>) => void;
+  relayoutScene: (sceneId: string, targetLayout: SlideLayoutKind) => void;
+  createProjectFromTextDeck: (params: {
+    plan: GeneratedDeckPlan;
+    aspectRatio: AspectRatio;
+    fps: number;
+    language: ContentLanguage;
+    interSlidePauseSec: number;
+    narrations: Array<{
+      sceneIndex: number;
+      blob: Blob;
+      duration: number;
+      engine: TtsMetadata['engine'];
+      voiceId: string;
+      speakingSpeed: number;
+      text: string;
+    }>;
+  }) => Promise<Project>;
+  regenerateSceneNarration: (params: {
+    sceneId: string;
+    text: string;
+    voiceId: string;
+    speakingSpeed: number;
+    cloudApiKey?: string;
+  }) => Promise<{ warning?: string; duration: number }>;
+
+  // Clip mutations (shared model)
+  addTextToActiveScene: (presetText?: string, startTimeOverride?: number) => void;
+  addShapeToActiveScene: (kind: ShapeKind, fill?: string, startTimeOverride?: number) => void;
+  addIllustrationToActiveScene: (name: string, dataUrl: string) => void;
+  addAssetAsClip: (asset: MediaAsset, options?: { trackId?: TrackRole; startTime?: number; sceneId?: string }) => void;
+  updateClip: (clipId: string, patch: Partial<Clip>, recordHistory?: boolean) => void;
+  moveOrResizeClip: (
+    clipId: string,
+    patch: { startTime?: number; duration?: number; trackId?: TrackRole; trimStart?: number },
+    recordHistory?: boolean,
+  ) => void;
+  splitSelectedClipAtPlayhead: () => void;
+  duplicateSelectedClips: () => void;
+  deleteSelectedClips: () => void;
+  upsertKeyframe: (clipId: string, kf: Keyframe) => void;
+  removeKeyframe: (clipId: string, kfId: string) => void;
+
+  // Track controls
+  toggleTrackMute: (trackId: TrackRole) => void;
+  toggleTrackLock: (trackId: TrackRole) => void;
+  toggleTrackVisibility: (trackId: TrackRole) => void;
+
+  // Media Library
+  importMediaFiles: (files: FileList | File[]) => Promise<void>;
+  renameAsset: (assetId: string, name: string) => Promise<void>;
+  deleteAsset: (assetId: string) => Promise<void>;
+  saveGeneratedAudioAsset: (
+    blob: Blob,
+    name: string,
+    category: 'narration' | 'music' | 'sfx',
+    durationHint?: number,
+  ) => Promise<MediaAsset>;
+}
+
+function getActiveProjectFromState(state: EditorState): Project | undefined {
+  if (!state.activeProjectId) return undefined;
+  return state.projects.find((p) => p.id === state.activeProjectId);
+}
+
+export const useEditorStore = create<EditorState>((set, get) => {
+  const scheduleAutosave = (project: Project) => {
+    set({ autosaveStatus: 'saving' });
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(async () => {
+      try {
+        await saveProject(project);
+        set({ autosaveStatus: 'saved', storageError: null });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to autosave project locally.';
+        set({ autosaveStatus: 'error', storageError: msg });
+        get().pushToast('error', msg);
+      }
+    }, 350);
+  };
+
+  const commitProjectMutation = (mutator: (proj: Project) => Project, recordHistory = true) => {
+    const state = get();
+    const current = getActiveProjectFromState(state);
+    if (!current) return;
+
+    const updated = mutator(current);
+    const stamped: Project = {
+      ...updated,
+      updatedAt: Date.now(),
+    };
+
+    const nextProjects = state.projects.map((p) => (p.id === stamped.id ? stamped : p));
+    const nextPast = recordHistory
+      ? [...state.past.slice(-(MAX_HISTORY - 1)), current]
+      : state.past;
+
+    set({
+      projects: nextProjects,
+      past: nextPast,
+      future: recordHistory ? [] : state.future,
+    });
+    scheduleAutosave(stamped);
+  };
+
+  return {
+    isHydrated: false,
+    storageError: null,
+    projects: [],
+    assets: [],
+    assetUrlMap: {},
+
+    activeProjectId: null,
+    editorMode: 'simple',
+    activeSceneId: null,
+    selectedClipIds: [],
+    currentFrame: 0,
+    isPlaying: false,
+    timelineZoom: 80,
+    snapEnabled: true,
+    autosaveStatus: 'saved',
+
+    past: [],
+    future: [],
+    toasts: [],
+
+    pushToast: (kind, message) => {
+      const id = createId('toast');
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message }] }));
+      setTimeout(() => {
+        set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+      }, 4500);
+    },
+
+    dismissToast: (id) => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+
+    hydrate: async () => {
+      try {
+        const [projects, assets] = await Promise.all([listProjects(), listMediaAssets()]);
+        const urlMap: Record<string, string> = {};
+        for (const asset of assets) {
+          const url = await resolveAssetUrl(asset);
+          if (url) urlMap[asset.id] = url;
+        }
+
+        let initialProjectId: string | null = null;
+        let initialSceneId: string | null = null;
+
+        // Check URL ?autostart=1 or crash/refresh recovery session key
+        const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const lastOpened = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(ACTIVE_PROJECT_SESSION_KEY) : null;
+
+        if (lastOpened && projects.some((p) => p.id === lastOpened)) {
+          initialProjectId = lastOpened;
+          initialSceneId = projects.find((p) => p.id === lastOpened)?.scenes[0]?.id ?? null;
+        } else if (params?.get('autostart') === '1') {
+          if (projects.length > 0) {
+            initialProjectId = projects[0].id;
+            initialSceneId = projects[0].scenes[0]?.id ?? null;
+          } else {
+            const starter = PROJECT_TEMPLATES[0].build('16:9');
+            await saveProject(starter);
+            projects.unshift(starter);
+            initialProjectId = starter.id;
+            initialSceneId = starter.scenes[0]?.id ?? null;
+          }
+        }
+
+        set({
+          isHydrated: true,
+          projects,
+          assets,
+          assetUrlMap: urlMap,
+          activeProjectId: initialProjectId,
+          activeSceneId: initialSceneId,
+          storageError: null,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to load local IndexedDB storage.';
+        set({ isHydrated: true, storageError: msg });
+      }
+    },
+
+    createProject: async ({ name, aspectRatio, fps, backgroundColor, resolutionScale, templateId }) => {
+      let project: Project;
+      if (templateId) {
+        const blueprint = PROJECT_TEMPLATES.find((t) => t.id === templateId);
+        if (blueprint) {
+          project = blueprint.build(aspectRatio);
+          if (name.trim()) project.name = name.trim();
+          project.settings.fps = fps || 30;
+          project.settings.backgroundColor = backgroundColor || '#FFFFFF';
+          if (resolutionScale === '720p') {
+            project.settings.defaultExportResolution = '720p';
+          }
+        } else {
+          project = createEmptyProject({ name, aspectRatio, fps, backgroundColor, resolutionScale });
+        }
+      } else {
+        project = createEmptyProject({ name, aspectRatio, fps, backgroundColor, resolutionScale });
+      }
+
+      await saveProject(project);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(ACTIVE_PROJECT_SESSION_KEY, project.id);
+      }
+
+      const firstScene = project.scenes[0];
+      const settledSec = firstScene ? Math.min(1.1, firstScene.duration * 0.25) : 0;
+
+      set((s) => ({
+        projects: [project, ...s.projects],
+        activeProjectId: project.id,
+        activeSceneId: firstScene?.id ?? null,
+        selectedClipIds: [],
+        currentFrame: secondsToFrames(settledSec, project.settings.fps),
+        isPlaying: false,
+        past: [],
+        future: [],
+      }));
+      get().pushToast('success', `Created "${project.name}" locally.`);
+      return project;
+    },
+
+    openProject: (projectId) => {
+      const project = get().projects.find((p) => p.id === projectId);
+      if (!project) return;
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(ACTIVE_PROJECT_SESSION_KEY, projectId);
+      }
+      const firstScene = project.scenes[0];
+      const settledSec = firstScene ? Math.min(1.1, firstScene.duration * 0.25) : 0;
+      set({
+        activeProjectId: projectId,
+        activeSceneId: firstScene?.id ?? null,
+        selectedClipIds: [],
+        currentFrame: secondsToFrames(settledSec, project.settings.fps),
+        isPlaying: false,
+        past: [],
+        future: [],
+      });
+    },
+
+    closeProject: () => {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(ACTIVE_PROJECT_SESSION_KEY);
+      }
+      set({
+        activeProjectId: null,
+        activeSceneId: null,
+        selectedClipIds: [],
+        currentFrame: 0,
+        isPlaying: false,
+        past: [],
+        future: [],
+      });
+    },
+
+    renameProject: async (projectId, name) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const target = get().projects.find((p) => p.id === projectId);
+      if (!target) return;
+      const updated = { ...target, name: trimmed, updatedAt: Date.now() };
+      await saveProject(updated);
+      set((s) => ({
+        projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+      }));
+    },
+
+    duplicateProject: async (projectId) => {
+      const source = get().projects.find((p) => p.id === projectId);
+      if (!source) return;
+      const now = Date.now();
+      const copy: Project = {
+        ...JSON.parse(JSON.stringify(source)),
+        id: createId('proj'),
+        name: `${source.name} (Copy)`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveProject(copy);
+      set((s) => ({ projects: [copy, ...s.projects] }));
+      get().pushToast('success', `Duplicated "${source.name}".`);
+    },
+
+    deleteProject: async (projectId) => {
+      const target = get().projects.find((p) => p.id === projectId);
+      await deleteProjectRecord(projectId);
+      set((s) => ({
+        projects: s.projects.filter((p) => p.id !== projectId),
+        activeProjectId: s.activeProjectId === projectId ? null : s.activeProjectId,
+      }));
+      if (target) {
+        get().pushToast('info', `Deleted "${target.name}" from browser storage.`);
+      }
+    },
+
+    updateProjectSettings: (partial) => {
+      commitProjectMutation((proj) => {
+        const nextWidth = partial.width ?? proj.settings.width;
+        const nextHeight = partial.height ?? proj.settings.height;
+        const sx = proj.settings.width > 0 ? nextWidth / proj.settings.width : 1;
+        const sy = proj.settings.height > 0 ? nextHeight / proj.settings.height : 1;
+        const dimsChanged = sx !== 1 || sy !== 1;
+        const fontScale = Math.min(sx, sy);
+
+        return {
+          ...proj,
+          name: partial.name !== undefined ? partial.name : proj.name,
+          description: partial.description !== undefined ? partial.description : proj.description,
+          settings: {
+            ...proj.settings,
+            ...(partial.width !== undefined ? { width: partial.width } : {}),
+            ...(partial.height !== undefined ? { height: partial.height } : {}),
+            ...(partial.fps !== undefined ? { fps: partial.fps } : {}),
+            ...(partial.aspectRatio !== undefined ? { aspectRatio: partial.aspectRatio } : {}),
+            ...(partial.backgroundColor !== undefined ? { backgroundColor: partial.backgroundColor } : {}),
+            ...(partial.defaultExportResolution !== undefined ? { defaultExportResolution: partial.defaultExportResolution } : {}),
+            ...(partial.defaultLanguage !== undefined ? { defaultLanguage: partial.defaultLanguage } : {}),
+          },
+          clips: dimsChanged
+            ? proj.clips.map((c) => {
+                if (c.type === 'audio') return c;
+                return {
+                  ...c,
+                  transform: {
+                    ...c.transform,
+                    x: Math.round(c.transform.x * sx),
+                    y: Math.round(c.transform.y * sy),
+                    width: Math.max(40, Math.round(c.transform.width * sx)),
+                    height: Math.max(24, Math.round(c.transform.height * sy)),
+                  },
+                  textStyle: c.textStyle
+                    ? { ...c.textStyle, fontSize: Math.max(14, Math.round(c.textStyle.fontSize * fontScale)) }
+                    : undefined,
+                };
+              })
+            : proj.clips,
+        };
+      });
+    },
+
+    exportProjectBackup: async (projectId) => {
+      const project = get().projects.find((p) => p.id === projectId);
+      if (!project) return;
+      const bundle = await exportProjectToPortableBundle(project, get().assets);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${project.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.chalkcut.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const omitted = bundle.assets.filter((e) => e.asset.storageBackend !== 'inline' && !e.dataUrl).length;
+      if (omitted > 0) {
+        get().pushToast(
+          'info',
+          `Exported "${project.name}" backup (${omitted} media file(s) >12 MB were omitted from JSON).`,
+        );
+      } else {
+        get().pushToast('success', `Exported portable backup for "${project.name}".`);
+      }
+    },
+
+    importProjectBackup: async (file) => {
+      try {
+        const { project, importedAssets } = await importProjectFromPortableFile(file);
+        const nextUrlMap = { ...get().assetUrlMap };
+        for (const asset of importedAssets) {
+          const url = await resolveAssetUrl(asset);
+          if (url) nextUrlMap[asset.id] = url;
+        }
+        set((s) => ({
+          projects: [project, ...s.projects],
+          assets: [...importedAssets, ...s.assets],
+          assetUrlMap: nextUrlMap,
+        }));
+        get().pushToast('success', `Imported "${project.name}" locally.`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import project file.';
+        get().pushToast('error', msg);
+      }
+    },
+
+    setEditorMode: (mode) => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (proj) {
+        const currentSec = framesToSeconds(state.currentFrame, proj.settings.fps);
+        const sceneAtPlayhead = getSceneAtTime(proj.scenes, currentSec);
+        set({
+          editorMode: mode,
+          isPlaying: false,
+          activeSceneId: sceneAtPlayhead?.id ?? state.activeSceneId ?? proj.scenes[0]?.id ?? null,
+        });
+      } else {
+        set({ editorMode: mode, isPlaying: false });
+      }
+    },
+
+    setActiveSceneId: (sceneId) => {
+      const proj = getActiveProjectFromState(get());
+      const scene = proj?.scenes.find((s) => s.id === sceneId);
+      if (!scene || !proj) return;
+      const settledOffset = Math.min(1.1, scene.duration * 0.25);
+      set({
+        activeSceneId: sceneId,
+        currentFrame: secondsToFrames(scene.startTime + settledOffset, proj.settings.fps),
+        selectedClipIds: [],
+        isPlaying: false,
+      });
+    },
+
+    setSelectedClipIds: (ids) => set({ selectedClipIds: ids }),
+
+    toggleClipSelection: (clipId, additive) => {
+      set((s) => {
+        if (!additive) return { selectedClipIds: [clipId] };
+        const exists = s.selectedClipIds.includes(clipId);
+        return {
+          selectedClipIds: exists
+            ? s.selectedClipIds.filter((id) => id !== clipId)
+            : [...s.selectedClipIds, clipId],
+        };
+      });
+    },
+
+    setCurrentFrame: (frame) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const maxFrame = Math.max(0, secondsToFrames(getProjectDuration(proj), proj.settings.fps) - 1);
+      const clamped = Math.max(0, Math.min(maxFrame, Math.round(frame)));
+      const scene = getSceneAtTime(proj.scenes, framesToSeconds(clamped, proj.settings.fps));
+      set({
+        currentFrame: clamped,
+        activeSceneId: scene?.id ?? get().activeSceneId,
+      });
+    },
+
+    seekToSeconds: (seconds) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      get().setCurrentFrame(secondsToFrames(seconds, proj.settings.fps));
+    },
+
+    setIsPlaying: (playing) => set({ isPlaying: playing }),
+    setTimelineZoom: (zoom) => set({ timelineZoom: Math.max(30, Math.min(240, zoom)) }),
+    setSnapEnabled: (enabled) => set({ snapEnabled: enabled }),
+
+    undo: () => {
+      const state = get();
+      const current = getActiveProjectFromState(state);
+      if (!current || state.past.length === 0) return;
+      const previous = state.past[state.past.length - 1];
+      set({
+        projects: state.projects.map((p) => (p.id === previous.id ? previous : p)),
+        past: state.past.slice(0, -1),
+        future: [current, ...state.future].slice(0, MAX_HISTORY),
+        selectedClipIds: [],
+      });
+      scheduleAutosave(previous);
+    },
+
+    redo: () => {
+      const state = get();
+      const current = getActiveProjectFromState(state);
+      if (!current || state.future.length === 0) return;
+      const next = state.future[0];
+      set({
+        projects: state.projects.map((p) => (p.id === next.id ? next : p)),
+        past: [...state.past, current].slice(-MAX_HISTORY),
+        future: state.future.slice(1),
+        selectedClipIds: [],
+      });
+      scheduleAutosave(next);
+    },
+
+    pushHistorySnapshot: (beforeProject) => {
+      const state = get();
+      const current = getActiveProjectFromState(state);
+      if (!current || current.id !== beforeProject.id) return;
+      if (current === beforeProject) return;
+      set({
+        past: [...state.past.slice(-(MAX_HISTORY - 1)), beforeProject],
+        future: [],
+      });
+      scheduleAutosave(current);
+    },
+
+    addSceneFromTemplate: (kind) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const totalEnd = proj.scenes.reduce((sum, s) => sum + s.duration, 0);
+      const { scene, clips } = buildSceneFromTemplate(
+        kind,
+        roundTime(totalEnd),
+        proj.scenes.length,
+        proj.settings.width,
+        proj.settings.height,
+      );
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: recalculateSceneTimings([...p.scenes, scene]),
+        clips: [...p.clips, ...clips],
+      }));
+      set({
+        activeSceneId: scene.id,
+        currentFrame: secondsToFrames(scene.startTime, proj.settings.fps),
+        selectedClipIds: [],
+      });
+    },
+
+    duplicateScene: (sceneId) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const idx = proj.scenes.findIndex((s) => s.id === sceneId);
+      if (idx === -1) return;
+      const original = proj.scenes[idx];
+      const newSceneId = createId('scene');
+      const copiedScene: Scene = {
+        ...original,
+        id: newSceneId,
+        title: `${original.title} (Copy)`,
+      };
+
+      const nextScenesRaw = [...proj.scenes];
+      nextScenesRaw.splice(idx + 1, 0, copiedScene);
+      const nextScenes = recalculateSceneTimings(nextScenesRaw);
+      const inserted = nextScenes[idx + 1];
+
+      // Shift clips belonging to scenes after idx
+      const oldStartById = new Map(proj.scenes.map((s) => [s.id, s.startTime]));
+      const newStartById = new Map(nextScenes.map((s) => [s.id, s.startTime]));
+
+      const shiftedClips = proj.clips.map((clip) => {
+        if (clip.sceneId && oldStartById.has(clip.sceneId)) {
+          const delta = (newStartById.get(clip.sceneId) ?? 0) - (oldStartById.get(clip.sceneId) ?? 0);
+          return delta !== 0 ? { ...clip, startTime: roundTime(clip.startTime + delta) } : clip;
+        }
+        return clip;
+      });
+
+      const clonedClips: Clip[] = proj.clips
+        .filter((c) => c.sceneId === sceneId)
+        .map((c) => ({
+          ...JSON.parse(JSON.stringify(c)),
+          id: createId('clip'),
+          sceneId: newSceneId,
+          startTime: roundTime(inserted.startTime + (c.startTime - original.startTime)),
+        }));
+
+      const clonedAudio = clonedClips.find((c) => c.type === 'audio' && c.trackId === 'A1');
+      const finalScenes = nextScenes.map((s) =>
+        s.id === newSceneId
+          ? { ...s, narrationClipId: clonedAudio ? clonedAudio.id : undefined }
+          : s,
+      );
+
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: finalScenes,
+        clips: [...shiftedClips, ...clonedClips],
+      }));
+      set({
+        activeSceneId: newSceneId,
+        currentFrame: secondsToFrames(inserted.startTime, proj.settings.fps),
+      });
+    },
+
+    deleteScene: (sceneId) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj || proj.scenes.length <= 1) {
+        get().pushToast('info', 'A project must contain at least one scene.');
+        return;
+      }
+      const remainingRaw = proj.scenes.filter((s) => s.id !== sceneId);
+      const nextScenes = recalculateSceneTimings(remainingRaw);
+      const oldStartById = new Map(proj.scenes.map((s) => [s.id, s.startTime]));
+      const newStartById = new Map(nextScenes.map((s) => [s.id, s.startTime]));
+
+      const nextClips = proj.clips
+        .filter((c) => c.sceneId !== sceneId)
+        .map((c) => {
+          if (c.sceneId && oldStartById.has(c.sceneId) && newStartById.has(c.sceneId)) {
+            const delta = (newStartById.get(c.sceneId) ?? 0) - (oldStartById.get(c.sceneId) ?? 0);
+            return delta !== 0 ? { ...c, startTime: roundTime(Math.max(0, c.startTime + delta)) } : c;
+          }
+          return c;
+        });
+
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: nextScenes,
+        clips: nextClips,
+      }));
+      set({
+        activeSceneId: nextScenes[0].id,
+        currentFrame: 0,
+        selectedClipIds: [],
+      });
+    },
+
+    reorderScene: (sceneId, direction) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const idx = proj.scenes.findIndex((s) => s.id === sceneId);
+      const targetIdx = idx + direction;
+      if (idx === -1 || targetIdx < 0 || targetIdx >= proj.scenes.length) return;
+
+      const arr = [...proj.scenes];
+      const [moved] = arr.splice(idx, 1);
+      arr.splice(targetIdx, 0, moved);
+      const nextScenes = recalculateSceneTimings(arr);
+
+      const oldStartById = new Map(proj.scenes.map((s) => [s.id, s.startTime]));
+      const newStartById = new Map(nextScenes.map((s) => [s.id, s.startTime]));
+
+      const nextClips = proj.clips.map((c) => {
+        if (c.sceneId && oldStartById.has(c.sceneId) && newStartById.has(c.sceneId)) {
+          const delta = (newStartById.get(c.sceneId) ?? 0) - (oldStartById.get(c.sceneId) ?? 0);
+          return delta !== 0 ? { ...c, startTime: roundTime(Math.max(0, c.startTime + delta)) } : c;
+        }
+        return c;
+      });
+
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: nextScenes,
+        clips: nextClips,
+      }));
+      const newSceneStart = newStartById.get(sceneId) ?? 0;
+      set({ currentFrame: secondsToFrames(newSceneStart, proj.settings.fps) });
+    },
+
+    updateScene: (sceneId, patch) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const oldScene = proj.scenes.find((s) => s.id === sceneId);
+      if (!oldScene) return;
+
+      const updatedRaw = proj.scenes.map((s) =>
+        s.id === sceneId
+          ? {
+              ...s,
+              ...patch,
+              duration: patch.duration !== undefined ? Math.max(MIN_SCENE_DURATION, roundTime(patch.duration)) : s.duration,
+            }
+          : s,
+      );
+      const nextScenes = recalculateSceneTimings(updatedRaw);
+      const oldStartById = new Map(proj.scenes.map((s) => [s.id, s.startTime]));
+      const newStartById = new Map(nextScenes.map((s) => [s.id, s.startTime]));
+      const newScene = nextScenes.find((s) => s.id === sceneId)!;
+      const durationChanged = newScene.duration !== oldScene.duration;
+
+      const nextClips = proj.clips.map((c) => {
+        if (c.type !== 'audio' && c.sceneId === sceneId && durationChanged) {
+          // If visual clip spanned the whole old scene, stretch/shrink it along with the scene
+          const wasFullSpan = Math.abs(c.startTime - oldScene.startTime) < 0.05 && Math.abs(c.duration - oldScene.duration) < 0.05;
+          if (wasFullSpan) {
+            return { ...c, duration: newScene.duration };
+          }
+          const maxAllowed = Math.max(MIN_CLIP_DURATION, newScene.startTime + newScene.duration - c.startTime);
+          return c.duration > maxAllowed ? { ...c, duration: roundTime(maxAllowed) } : c;
+        }
+        if (c.sceneId && oldStartById.has(c.sceneId) && newStartById.has(c.sceneId)) {
+          const delta = (newStartById.get(c.sceneId) ?? 0) - (oldStartById.get(c.sceneId) ?? 0);
+          return delta !== 0 ? { ...c, startTime: roundTime(Math.max(0, c.startTime + delta)) } : c;
+        }
+        return c;
+      });
+
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: nextScenes,
+        clips: nextClips,
+      }));
+    },
+
+    relayoutScene: (sceneId, targetLayout) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const scene = proj.scenes.find((s) => s.id === sceneId);
+      if (!scene) return;
+      const sceneClips = proj.clips.filter((c) => c.sceneId === sceneId);
+      const otherClips = proj.clips.filter((c) => c.sceneId !== sceneId);
+      const rebuilt = relayoutSceneClips({
+        scene,
+        sceneClips,
+        targetLayout,
+        width: proj.settings.width,
+        height: proj.settings.height,
+      });
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: p.scenes.map((s) => (s.id === sceneId ? { ...s, layoutKind: targetLayout } : s)),
+        clips: [...otherClips, ...rebuilt],
+      }));
+      set({ selectedClipIds: [] });
+    },
+
+    createProjectFromTextDeck: async ({
+      plan,
+      aspectRatio,
+      fps,
+      language,
+      interSlidePauseSec,
+      narrations,
+    }) => {
+      const baseProject = buildProjectFromDeckPlan({
+        plan,
+        aspectRatio,
+        fps,
+        language,
+        interSlidePauseSec,
+      });
+
+      const narrationByIdx = new Map(narrations.map((n) => [n.sceneIndex, n]));
+      const updatedScenesRaw: Scene[] = baseProject.scenes.map((scene, idx) => {
+        const nar = narrationByIdx.get(idx);
+        return nar
+          ? { ...scene, duration: roundTime(Math.max(2, nar.duration + interSlidePauseSec)) }
+          : scene;
+      });
+      const syncedScenes = recalculateSceneTimings(updatedScenesRaw);
+      const syncedClips: Clip[] = [];
+      const createdAssetIds: string[] = [];
+
+      for (let idx = 0; idx < syncedScenes.length; idx++) {
+        const scene = syncedScenes[idx];
+        const origVisuals = baseProject.clips.filter((c) => c.sceneId === scene.id && c.type !== 'audio');
+        const staggeredVisuals = applyStaggeredTimingToClips(origVisuals, scene.startTime, scene.duration);
+        syncedClips.push(...staggeredVisuals);
+
+        const nar = narrationByIdx.get(idx);
+        if (nar) {
+          const asset = await get().saveGeneratedAudioAsset(
+            nar.blob,
+            `Slide ${idx + 1}: ${scene.title.slice(0, 24)}`,
+            'narration',
+            nar.duration,
+          );
+          createdAssetIds.push(asset.id);
+          const audioClipId = createId('clip');
+          scene.narrationClipId = audioClipId;
+          syncedClips.push({
+            id: audioClipId,
+            trackId: 'A1',
+            sceneId: scene.id,
+            type: 'audio',
+            name: `Narration: ${scene.title.slice(0, 28)}`,
+            startTime: scene.startTime,
+            duration: roundTime(nar.duration),
+            trimStart: 0,
+            assetId: asset.id,
+            transform: {
+              x: 0,
+              y: 0,
+              width: 100,
+              height: 100,
+              scale: 1,
+              rotation: 0,
+              opacity: 1,
+              crop: { top: 0, right: 0, bottom: 0, left: 0 },
+            },
+            animation: { preset: 'none', duration: 0, easing: 'linear' },
+            effects: { ...DEFAULT_VISUAL_EFFECTS },
+            keyframes: [],
+            audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 1 },
+            ttsMeta: {
+              text: nar.text,
+              voiceId: nar.voiceId,
+              engine: nar.engine,
+              generatedAt: Date.now(),
+              speakingSpeed: nar.speakingSpeed,
+            },
+          });
+        }
+      }
+
+      const finalProject: Project = {
+        ...baseProject,
+        scenes: syncedScenes,
+        clips: syncedClips,
+        assetIds: createdAssetIds,
+      };
+
+      await saveProject(finalProject);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(ACTIVE_PROJECT_SESSION_KEY, finalProject.id);
+      }
+
+      const firstScene = finalProject.scenes[0];
+      const settledSec = firstScene ? Math.min(1.1, firstScene.duration * 0.25) : 0;
+
+      set((s) => ({
+        projects: [finalProject, ...s.projects],
+        activeProjectId: finalProject.id,
+        editorMode: 'simple',
+        activeSceneId: firstScene?.id ?? null,
+        selectedClipIds: [],
+        currentFrame: secondsToFrames(settledSec, finalProject.settings.fps),
+        isPlaying: false,
+        past: [],
+        future: [],
+      }));
+      get().pushToast('success', `Generated "${finalProject.name}" (${finalProject.scenes.length} slides) locally.`);
+      return finalProject;
+    },
+
+    regenerateSceneNarration: async ({ sceneId, text, voiceId, speakingSpeed, cloudApiKey }) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) throw new Error('No active project');
+      const scene = proj.scenes.find((s) => s.id === sceneId);
+      if (!scene) throw new Error('Scene not found');
+
+      const result = await generatePiperNarration(text, voiceId, undefined, {
+        speakingSpeed,
+        cloudApiKey,
+      });
+
+      const asset = await get().saveGeneratedAudioAsset(
+        result.blob,
+        `Slide ${scene.order + 1}: ${scene.title.slice(0, 24)}`,
+        'narration',
+        result.duration,
+      );
+
+      const pause = scene.narrationPauseAfter ?? 0.6;
+      const newDuration = roundTime(Math.max(MIN_SCENE_DURATION, result.duration + pause));
+      const newAudioClipId = createId('clip');
+
+      commitProjectMutation((p) => {
+        const oldStartById = new Map(p.scenes.map((s) => [s.id, s.startTime]));
+        const nextScenesRaw = p.scenes.map((s) =>
+          s.id === sceneId
+            ? {
+                ...s,
+                duration: newDuration,
+                narrationScript: text,
+                notes: text,
+                narrationClipId: newAudioClipId,
+              }
+            : s,
+        );
+        const nextScenes = recalculateSceneTimings(nextScenesRaw);
+        const newStartById = new Map(nextScenes.map((s) => [s.id, s.startTime]));
+        const targetScene = nextScenes.find((s) => s.id === sceneId)!;
+
+        // Remove old narration clip for this scene
+        const filteredClips = p.clips.filter(
+          (c) => !(c.type === 'audio' && c.trackId === 'A1' && (c.sceneId === sceneId || c.id === scene.narrationClipId)),
+        );
+
+        const targetVisuals = filteredClips.filter((c) => c.sceneId === sceneId && c.type !== 'audio');
+        const restClips = filteredClips
+          .filter((c) => c.sceneId !== sceneId)
+          .map((c) => {
+            if (c.sceneId && oldStartById.has(c.sceneId) && newStartById.has(c.sceneId)) {
+              const delta = (newStartById.get(c.sceneId) ?? 0) - (oldStartById.get(c.sceneId) ?? 0);
+              return delta !== 0 ? { ...c, startTime: roundTime(Math.max(0, c.startTime + delta)) } : c;
+            }
+            return c;
+          });
+
+        const restaggeredVisuals = applyStaggeredTimingToClips(
+          targetVisuals,
+          targetScene.startTime,
+          targetScene.duration,
+        );
+
+        const newAudioClip: Clip = {
+          id: newAudioClipId,
+          trackId: 'A1',
+          sceneId,
+          type: 'audio',
+          name: `Narration: ${targetScene.title.slice(0, 28)}`,
+          startTime: targetScene.startTime,
+          duration: roundTime(result.duration),
+          trimStart: 0,
+          assetId: asset.id,
+          transform: {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            scale: 1,
+            rotation: 0,
+            opacity: 1,
+            crop: { top: 0, right: 0, bottom: 0, left: 0 },
+          },
+          animation: { preset: 'none', duration: 0, easing: 'linear' },
+          effects: { ...DEFAULT_VISUAL_EFFECTS },
+          keyframes: [],
+          audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 1 },
+          ttsMeta: {
+            text,
+            voiceId,
+            engine: result.engine,
+            generatedAt: Date.now(),
+            speakingSpeed,
+          },
+        };
+
+        return {
+          ...p,
+          scenes: nextScenes,
+          clips: [...restClips, ...restaggeredVisuals, newAudioClip],
+          assetIds: p.assetIds.includes(asset.id) ? p.assetIds : [...p.assetIds, asset.id],
+        };
+      });
+
+      return { warning: result.warning, duration: result.duration };
+    },
+
+    addTextToActiveScene: (presetText, startTimeOverride) => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (!proj) return;
+      const scene = proj.scenes.find((s) => s.id === state.activeSceneId) ?? proj.scenes[0];
+      if (!scene) return;
+      const startTime =
+        startTimeOverride !== undefined ? roundTime(Math.max(0, startTimeOverride)) : scene.startTime;
+
+      const clip = makeTextClip({
+        sceneId: scene.id,
+        name: 'Text Layer',
+        text: presetText ?? 'New Heading Text',
+        startTime,
+        duration: scene.duration,
+        x: proj.settings.width / 2,
+        y: proj.settings.height / 2,
+        width: Math.round(proj.settings.width * 0.6),
+        height: Math.round(proj.settings.height * 0.14),
+        fontSize: Math.round(Math.min(proj.settings.width, proj.settings.height) * 0.055),
+      });
+
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: [...p.clips, clip],
+      }));
+      set({ selectedClipIds: [clip.id] });
+    },
+
+    addShapeToActiveScene: (kind, fill = '#DBEAFE', startTimeOverride) => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (!proj) return;
+      const scene = proj.scenes.find((s) => s.id === state.activeSceneId) ?? proj.scenes[0];
+      if (!scene) return;
+      const startTime =
+        startTimeOverride !== undefined ? roundTime(Math.max(0, startTimeOverride)) : scene.startTime;
+
+      const isSketch =
+        kind.startsWith('sketch-') || kind === 'highlighter' || kind === 'sticky-note' || kind === 'stamp';
+      const resolvedStroke =
+        kind === 'sketch-circle' || kind === 'sketch-arrow'
+          ? '#DC2626'
+          : kind === 'stamp'
+            ? '#15803D'
+            : kind === 'sketch-box'
+              ? '#0F172A'
+              : '#2563EB';
+      const resolvedFill =
+        kind === 'sketch-box' || kind === 'sketch-circle' || kind === 'sketch-arrow' || kind === 'sketch-underline'
+          ? 'transparent'
+          : fill;
+
+      const clip = makeShapeClip({
+        sceneId: scene.id,
+        name:
+          kind === 'circle'
+            ? 'Circle Shape'
+            : kind === 'arrow'
+              ? 'Pointer Arrow'
+              : kind === 'callout'
+                ? 'Callout Box'
+                : kind === 'sketch-circle'
+                  ? 'Red Sketch Circle'
+                  : kind === 'sketch-arrow'
+                    ? 'Sketch Arrow'
+                    : kind === 'sketch-box'
+                      ? 'Sketch Box'
+                      : kind === 'highlighter'
+                        ? 'Yellow Highlighter'
+                        : kind === 'sticky-note'
+                          ? 'Sticky Note'
+                          : kind === 'stamp'
+                            ? 'Key Stamp'
+                            : 'Shape Layer',
+        kind,
+        startTime,
+        duration: scene.duration,
+        x: proj.settings.width / 2,
+        y: proj.settings.height / 2,
+        width:
+          kind === 'divider' || kind === 'sketch-underline'
+            ? 380
+            : kind === 'highlighter'
+              ? 460
+              : kind === 'sketch-arrow'
+                ? 220
+                : 340,
+        height:
+          kind === 'divider' || kind === 'sketch-underline'
+            ? 20
+            : kind === 'highlighter'
+              ? 56
+              : kind === 'arrow' || kind === 'sketch-arrow'
+                ? 90
+                : kind === 'stamp'
+                  ? 120
+                  : 220,
+        fill: resolvedFill,
+        stroke: resolvedStroke,
+        strokeWidth: kind === 'callout' || isSketch ? 4 : 0,
+      });
+
+      if (isSketch && clip.shapeStyle) {
+        clip.shapeStyle.sketchMeta = {
+          seed: Math.floor(Math.random() * 90000) + 100,
+          roughness: 1.8,
+          doubleStroke: kind === 'sketch-box',
+          arrowDirection: kind === 'sketch-arrow' ? 'curved-right' : undefined,
+          stampText: kind === 'stamp' ? 'KEY FACT!' : undefined,
+          tiltDeg: kind === 'sticky-note' ? -3 : kind === 'stamp' ? -11 : undefined,
+        };
+        clip.animation = {
+          preset: kind === 'highlighter' ? 'highlight-wipe' : kind === 'sticky-note' || kind === 'stamp' ? 'pop-up' : 'draw-on',
+          duration: 0.7,
+          easing: 'ease-out',
+        };
+      }
+
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: [...p.clips, clip],
+      }));
+      set({ selectedClipIds: [clip.id] });
+    },
+
+    addIllustrationToActiveScene: (name, dataUrl) => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (!proj) return;
+      const scene = proj.scenes.find((s) => s.id === state.activeSceneId) ?? proj.scenes[0];
+      if (!scene) return;
+
+      const size = Math.round(Math.min(proj.settings.width, proj.settings.height) * 0.36);
+      const clip = makeIllustrationClip({
+        sceneId: scene.id,
+        name,
+        dataUrl,
+        startTime: scene.startTime,
+        duration: scene.duration,
+        x: proj.settings.width / 2,
+        y: proj.settings.height / 2,
+        width: size,
+        height: size,
+      });
+
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: [...p.clips, clip],
+      }));
+      set({ selectedClipIds: [clip.id] });
+    },
+
+    addAssetAsClip: (asset, options) => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (!proj) return;
+      const scene =
+        proj.scenes.find((s) => s.id === (options?.sceneId ?? state.activeSceneId)) ??
+        proj.scenes[0];
+      const startTime =
+        options?.startTime !== undefined
+          ? roundTime(Math.max(0, options.startTime))
+          : state.editorMode === 'timeline'
+            ? framesToSeconds(state.currentFrame, proj.settings.fps)
+            : (scene?.startTime ?? 0);
+
+      let trackId: TrackRole = options?.trackId ?? 'V2';
+      let clipType: Clip['type'] = 'image';
+
+      if (asset.type === 'video') {
+        trackId = options?.trackId ?? 'V1';
+        clipType = 'video';
+      } else if (asset.type === 'audio') {
+        clipType = 'audio';
+        if (!options?.trackId) {
+          trackId = asset.category === 'narration' ? 'A1' : asset.category === 'sfx' ? 'A3' : 'A2';
+        }
+      }
+
+      const defaultDur =
+        asset.type === 'audio' || asset.type === 'video'
+          ? Math.max(MIN_CLIP_DURATION, roundTime(asset.duration ?? 5))
+          : (scene?.duration ?? 5);
+
+      const isVisualFull = asset.type === 'video';
+      const boxW = isVisualFull
+        ? proj.settings.width
+        : Math.min(Math.round(proj.settings.width * 0.55), asset.width ?? 640);
+      const aspect = (asset.width && asset.height) ? asset.width / asset.height : 16 / 9;
+      const boxH = isVisualFull ? proj.settings.height : Math.round(boxW / aspect);
+
+      const clip: Clip = {
+        id: createId('clip'),
+        trackId,
+        sceneId: asset.type === 'audio' ? undefined : scene?.id,
+        type: clipType,
+        name: asset.name,
+        startTime,
+        duration: defaultDur,
+        trimStart: 0,
+        assetId: asset.id,
+        transform: {
+          x: proj.settings.width / 2,
+          y: proj.settings.height / 2,
+          width: Math.max(120, boxW),
+          height: Math.max(120, boxH),
+          scale: 1,
+          rotation: 0,
+          opacity: 1,
+          crop: { top: 0, right: 0, bottom: 0, left: 0 },
+        },
+        animation: { preset: asset.type === 'audio' ? 'none' : 'fade', duration: 0.5, easing: 'ease-out' },
+        effects: { ...DEFAULT_VISUAL_EFFECTS },
+        keyframes: [],
+        audio: {
+          ...DEFAULT_AUDIO_SETTINGS,
+          volume: asset.category === 'music' ? 0.35 : 1,
+          loop: asset.category === 'music',
+        },
+      };
+
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: [...p.clips, clip],
+        assetIds: p.assetIds.includes(asset.id) ? p.assetIds : [...p.assetIds, asset.id],
+      }));
+      set({ selectedClipIds: [clip.id] });
+      get().pushToast('success', `Added "${asset.name}" to track ${trackId}.`);
+    },
+
+    updateClip: (clipId, patch, recordHistory = true) => {
+      commitProjectMutation(
+        (p) => ({
+          ...p,
+          clips: p.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+        }),
+        recordHistory,
+      );
+    },
+
+    moveOrResizeClip: (clipId, patch, recordHistory = true) => {
+      commitProjectMutation((p) => {
+        const clip = p.clips.find((c) => c.id === clipId);
+        if (!clip) return p;
+        const targetTrack = p.tracks.find((t) => t.id === (patch.trackId ?? clip.trackId));
+        if (targetTrack?.locked) return p;
+
+        const nextStart = patch.startTime !== undefined ? Math.max(0, roundTime(patch.startTime)) : clip.startTime;
+        const nextDur = patch.duration !== undefined ? Math.max(MIN_CLIP_DURATION, roundTime(patch.duration)) : clip.duration;
+        const nextScene = clip.type !== 'audio' ? getSceneAtTime(p.scenes, nextStart + 0.05) : undefined;
+
+        return {
+          ...p,
+          clips: p.clips.map((c) =>
+            c.id === clipId
+              ? {
+                  ...c,
+                  ...patch,
+                  startTime: nextStart,
+                  duration: nextDur,
+                  sceneId: clip.type === 'audio' ? undefined : (nextScene?.id ?? c.sceneId),
+                }
+              : c,
+          ),
+        };
+      }, recordHistory);
+    },
+
+    splitSelectedClipAtPlayhead: () => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (!proj || state.selectedClipIds.length === 0) {
+        get().pushToast('info', 'Select a clip under the playhead to split.');
+        return;
+      }
+      const playheadSec = framesToSeconds(state.currentFrame, proj.settings.fps);
+      const targetId = state.selectedClipIds[0];
+      const clip = proj.clips.find((c) => c.id === targetId);
+      if (!clip) return;
+
+      const split = splitClipAtTime(clip, playheadSec);
+      if (!split) {
+        get().pushToast('info', 'Move the playhead inside the selected clip (at least 0.25s from edges) to split.');
+        return;
+      }
+
+      const [left, right] = split;
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: p.clips.flatMap((c) => (c.id === clip.id ? [left, right] : [c])),
+      }));
+      set({ selectedClipIds: [right.id] });
+      get().pushToast('success', `Split "${clip.name}" at ${playheadSec.toFixed(2)}s.`);
+    },
+
+    duplicateSelectedClips: () => {
+      const state = get();
+      const proj = getActiveProjectFromState(state);
+      if (!proj || state.selectedClipIds.length === 0) return;
+      const toCopy = proj.clips.filter((c) => state.selectedClipIds.includes(c.id));
+      const copies: Clip[] = toCopy.map((c) => ({
+        ...JSON.parse(JSON.stringify(c)),
+        id: createId('clip'),
+        name: `${c.name} (Copy)`,
+        startTime: roundTime(c.startTime + (c.type === 'audio' ? c.duration : 0.2)),
+        transform: {
+          ...c.transform,
+          x: c.transform.x + (c.type === 'audio' ? 0 : 28),
+          y: c.transform.y + (c.type === 'audio' ? 0 : 28),
+        },
+      }));
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: [...p.clips, ...copies],
+      }));
+      set({ selectedClipIds: copies.map((c) => c.id) });
+    },
+
+    deleteSelectedClips: () => {
+      const state = get();
+      if (state.selectedClipIds.length === 0) return;
+      const delSet = new Set(state.selectedClipIds);
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: p.clips.filter((c) => !delSet.has(c.id)),
+      }));
+      set({ selectedClipIds: [] });
+    },
+
+    upsertKeyframe: (clipId, kf) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: p.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const existingIdx = c.keyframes.findIndex(
+            (item) => item.id === kf.id || (item.property === kf.property && Math.abs(item.time - kf.time) < 0.05),
+          );
+          const next = [...c.keyframes];
+          if (existingIdx >= 0) {
+            next[existingIdx] = kf;
+          } else {
+            next.push(kf);
+          }
+          return { ...c, keyframes: next.sort((a, b) => a.time - b.time) };
+        }),
+      }));
+    },
+
+    removeKeyframe: (clipId, kfId) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        clips: p.clips.map((c) =>
+          c.id === clipId ? { ...c, keyframes: c.keyframes.filter((k) => k.id !== kfId) } : c,
+        ),
+      }));
+    },
+
+    toggleTrackMute: (trackId) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, muted: !t.muted } : t)),
+      }));
+    },
+
+    toggleTrackLock: (trackId) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, locked: !t.locked } : t)),
+      }));
+    },
+
+    toggleTrackVisibility: (trackId) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, hidden: !t.hidden } : t)),
+      }));
+    },
+
+    importMediaFiles: async (files) => {
+      const list = Array.from(files);
+      let successCount = 0;
+      for (const file of list) {
+        try {
+          const { asset, objectUrl } = await importLocalFileAsAsset(file);
+          set((s) => ({
+            assets: [asset, ...s.assets],
+            assetUrlMap: { ...s.assetUrlMap, [asset.id]: objectUrl },
+          }));
+          successCount++;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : `Could not import ${file.name}.`;
+          get().pushToast('error', msg);
+        }
+      }
+      if (successCount > 0) {
+        get().pushToast('success', `Imported ${successCount} local media ${successCount === 1 ? 'file' : 'files'}.`);
+      }
+    },
+
+    renameAsset: async (assetId, name) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const asset = get().assets.find((a) => a.id === assetId);
+      if (!asset) return;
+      const updated = { ...asset, name: trimmed };
+      await saveMediaAsset(updated);
+      set((s) => ({
+        assets: s.assets.map((a) => (a.id === assetId ? updated : a)),
+      }));
+    },
+
+    deleteAsset: async (assetId) => {
+      const asset = get().assets.find((a) => a.id === assetId);
+      if (!asset) return;
+      revokeAssetUrl(assetId);
+      await deleteMediaAssetRecord(asset);
+      set((s) => {
+        const nextUrls = { ...s.assetUrlMap };
+        delete nextUrls[assetId];
+        return {
+          assets: s.assets.filter((a) => a.id !== assetId),
+          assetUrlMap: nextUrls,
+        };
+      });
+      get().pushToast('info', `Removed "${asset.name}" from local library.`);
+    },
+
+    saveGeneratedAudioAsset: async (blob, name, category, durationHint) => {
+      const { asset, objectUrl } = await saveGeneratedAudioBlobAsAsset(blob, name, category, durationHint);
+      set((s) => ({
+        assets: [asset, ...s.assets],
+        assetUrlMap: { ...s.assetUrlMap, [asset.id]: objectUrl },
+      }));
+      return asset;
+    },
+  };
+});
+
+export function useActiveProject(): Project | undefined {
+  return useEditorStore((s) =>
+    s.activeProjectId ? s.projects.find((p) => p.id === s.activeProjectId) : undefined,
+  );
+}

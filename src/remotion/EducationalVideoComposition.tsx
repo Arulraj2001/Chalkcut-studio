@@ -1,0 +1,435 @@
+import React, { useMemo } from 'react';
+import {
+  AbsoluteFill,
+  Audio,
+  Img,
+  Sequence,
+  Video,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
+import type { Clip, Project, Scene, TrackRole } from '../types/project';
+import {
+  evaluateAudioVolumeAtTime,
+  evaluateClipAtTime,
+  evaluateSceneTransition,
+  getSceneAtTime,
+  secondsToFrames,
+} from '../engine/timelineMath';
+import {
+  NotebookBackdrop,
+  PhotoFrameDecorations,
+  SketchShapeRenderer,
+} from './SketchbookLayers';
+
+export interface EducationalCompositionProps extends Record<string, unknown> {
+  project: Project;
+  assetUrlMap: Record<string, string>;
+}
+
+const VISUAL_TRACK_Z_ORDER: Record<TrackRole, number> = {
+  V1: 10,
+  V2: 20,
+  V3: 30,
+  V4: 40,
+  A1: 0,
+  A2: 0,
+  A3: 0,
+};
+
+function buildCssFilter(clip: Clip): string {
+  const { blur, brightness, contrast, saturation, grayscale, shadow, shadowColor, shadowBlur } = clip.effects;
+  const parts: string[] = [];
+  if (blur > 0) parts.push(`blur(${blur}px)`);
+  if (brightness !== 100) parts.push(`brightness(${brightness}%)`);
+  if (contrast !== 100) parts.push(`contrast(${contrast}%)`);
+  if (saturation !== 100) parts.push(`saturate(${saturation}%)`);
+  if (grayscale > 0) parts.push(`grayscale(${grayscale}%)`);
+  if (shadow) parts.push(`drop-shadow(0px 10px ${shadowBlur}px ${shadowColor})`);
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
+const SKETCH_KINDS = new Set([
+  'sketch-box',
+  'sketch-circle',
+  'sketch-arrow',
+  'sketch-underline',
+  'highlighter',
+  'sticky-note',
+  'sketch-table',
+  'stamp',
+]);
+
+function renderShapeSvg(clip: Clip, drawProgress?: number) {
+  const shape = clip.shapeStyle;
+  if (!shape) return null;
+  if (SKETCH_KINDS.has(shape.kind)) {
+    return <SketchShapeRenderer clip={clip} drawProgress={drawProgress} />;
+  }
+  const { kind, fill, stroke, strokeWidth, borderRadius } = shape;
+
+  if (kind === 'circle') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          borderRadius: '9999px',
+          backgroundColor: fill,
+          border: strokeWidth > 0 ? `${strokeWidth}px solid ${stroke}` : 'none',
+          boxSizing: 'border-box',
+        }}
+      />
+    );
+  }
+
+  if (kind === 'divider') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: Math.max(4, strokeWidth || 6),
+          backgroundColor: fill,
+          borderRadius: 999,
+          marginTop: 'auto',
+          marginBottom: 'auto',
+        }}
+      />
+    );
+  }
+
+  if (kind === 'arrow') {
+    return (
+      <svg viewBox="0 0 200 60" preserveAspectRatio="none" style={{ width: '100%', height: '100%' }}>
+        <line x1="8" y1="30" x2="164" y2="30" stroke={fill} strokeWidth="10" strokeLinecap="round" />
+        <polygon points="154,10 194,30 154,50" fill={fill} />
+      </svg>
+    );
+  }
+
+  if (kind === 'callout') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: fill,
+          border: strokeWidth > 0 ? `${strokeWidth}px solid ${stroke}` : '2px solid #cbd5e1',
+          borderRadius: borderRadius || 24,
+          boxSizing: 'border-box',
+          position: 'relative',
+        }}
+      />
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        backgroundColor: fill,
+        border: strokeWidth > 0 ? `${strokeWidth}px solid ${stroke}` : 'none',
+        borderRadius: kind === 'rounded-rect' ? (borderRadius || 20) : 0,
+        boxSizing: 'border-box',
+      }}
+    />
+  );
+}
+
+const VisualClipLayer: React.FC<{
+  clip: Clip;
+  currentTime: number;
+  fps: number;
+  assetUrl?: string;
+}> = React.memo(({ clip, currentTime, fps, assetUrl }) => {
+  const evaluated = evaluateClipAtTime(clip, currentTime);
+  const { crop } = clip.transform;
+  const cropClipPath =
+    crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0
+      ? `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}%)`
+      : undefined;
+  const clipPath = evaluated.clipPath ?? cropClipPath;
+
+  const filter = buildCssFilter(clip);
+  const src = assetUrl || clip.inlineSourceUrl;
+  const isSketch = clip.shapeStyle ? SKETCH_KINDS.has(clip.shapeStyle.kind) : false;
+  const hasFrameDecor = Boolean(clip.effects.frameDecoration && clip.effects.frameDecoration !== 'none');
+
+  const style: React.CSSProperties = {
+    position: 'absolute',
+    left: evaluated.x - evaluated.width / 2,
+    top: evaluated.y - evaluated.height / 2,
+    width: evaluated.width,
+    height: evaluated.height,
+    transform: `rotate(${evaluated.rotation}deg) scale(${evaluated.scale})`,
+    transformOrigin: 'center center',
+    opacity: evaluated.opacity,
+    filter,
+    clipPath,
+    zIndex: VISUAL_TRACK_Z_ORDER[clip.trackId] ?? 15,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    boxSizing: 'border-box',
+    overflow: clip.type === 'text' || isSketch || hasFrameDecor ? 'visible' : 'hidden',
+  };
+
+  if (clip.type === 'text' && clip.textStyle) {
+    const ts = clip.textStyle;
+    let displayText = ts.text;
+    if (typeof evaluated.visibleTextChars === 'number') {
+      displayText = ts.text.slice(0, evaluated.visibleTextChars);
+    } else if (typeof evaluated.visibleWordCount === 'number') {
+      displayText = ts.text.split(/\s+/).slice(0, evaluated.visibleWordCount).join(' ');
+    }
+
+    return (
+      <div style={style}>
+        <div
+          style={{
+            width: '100%',
+            fontFamily: ts.fontFamily,
+            fontSize: ts.fontSize,
+            fontWeight: ts.fontWeight,
+            color: ts.color,
+            backgroundColor: ts.backgroundColor === 'transparent' ? 'transparent' : ts.backgroundColor,
+            padding: ts.backgroundColor === 'transparent' ? 0 : `${ts.backgroundPadding}px ${ts.backgroundPadding * 1.4}px`,
+            borderRadius: ts.borderRadius,
+            textAlign: ts.textAlign,
+            lineHeight: ts.lineHeight,
+            letterSpacing: `${ts.letterSpacing}px`,
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        >
+          {displayText}
+        </div>
+      </div>
+    );
+  }
+
+  if (clip.type === 'shape' || clip.type === 'overlay') {
+    return <div style={style}>{renderShapeSvg(clip, evaluated.drawProgress)}</div>;
+  }
+
+  if (clip.type === 'image') {
+    if (!src) {
+      return (
+        <div
+          style={{
+            ...style,
+            backgroundColor: '#e2e8f0',
+            borderRadius: 16,
+            color: '#475569',
+            fontSize: 28,
+            fontFamily: '"DM Sans", sans-serif',
+            fontWeight: 600,
+          }}
+        >
+          Missing media: {clip.name}
+        </div>
+      );
+    }
+    return (
+      <div style={style}>
+        <Img
+          src={src}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
+          }}
+        />
+        <PhotoFrameDecorations decoration={clip.effects.frameDecoration} />
+      </div>
+    );
+  }
+
+  if (clip.type === 'video') {
+    if (!src) {
+      return (
+        <div
+          style={{
+            ...style,
+            backgroundColor: '#0f172a',
+            color: '#cbd5e1',
+            fontSize: 28,
+            fontFamily: '"DM Sans", sans-serif',
+            borderRadius: 12,
+          }}
+        >
+          Video unavailable: {clip.name}
+        </div>
+      );
+    }
+    const startFrom = secondsToFrames(clip.trimStart, fps);
+    return (
+      <div style={style}>
+        <Video
+          src={src}
+          startFrom={startFrom}
+          volume={evaluateAudioVolumeAtTime(clip, currentTime)}
+          muted={clip.audio.muted}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+          }}
+        />
+      </div>
+    );
+  }
+
+  return null;
+});
+
+VisualClipLayer.displayName = 'VisualClipLayer';
+
+const SceneBackdrop: React.FC<{
+  scene: Scene | undefined;
+  defaultBg: string;
+  width: number;
+  height: number;
+}> = ({ scene, defaultBg, width, height }) => {
+  return <NotebookBackdrop scene={scene} defaultBg={defaultBg} width={width} height={height} />;
+};
+
+export const EducationalVideoComposition: React.FC<EducationalCompositionProps> = ({
+  project,
+  assetUrlMap,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const currentTime = frame / fps;
+
+  const trackMap = useMemo(() => {
+    const map = new Map<TrackRole, (typeof project.tracks)[number]>();
+    for (const t of project.tracks) {
+      map.set(t.id, t);
+    }
+    return map;
+  }, [project.tracks]);
+
+  const activeScene = useMemo(
+    () => getSceneAtTime(project.scenes, currentTime),
+    [project.scenes, currentTime],
+  );
+
+  const activeSceneIndex = activeScene
+    ? project.scenes.findIndex((s) => s.id === activeScene.id)
+    : -1;
+  const previousScene = activeSceneIndex > 0 ? project.scenes[activeSceneIndex - 1] : undefined;
+
+  const sceneLocalTime = activeScene ? Math.max(0, currentTime - activeScene.startTime) : 0;
+  const transition = activeScene
+    ? evaluateSceneTransition(activeScene.transitionIn, sceneLocalTime)
+    : { opacity: 1, translateXPercent: 0, scale: 1, blackOverlayOpacity: 0 };
+
+  const visibleVisualClips = useMemo(() => {
+    return project.clips
+      .filter((clip) => {
+        if (clip.type === 'audio') return false;
+        const track = trackMap.get(clip.trackId);
+        if (track?.hidden) return false;
+        return currentTime >= clip.startTime && currentTime < clip.startTime + clip.duration;
+      })
+      .sort((a, b) => (VISUAL_TRACK_Z_ORDER[a.trackId] ?? 15) - (VISUAL_TRACK_Z_ORDER[b.trackId] ?? 15));
+  }, [project.clips, trackMap, currentTime]);
+
+  const audioClips = useMemo(() => {
+    return project.clips.filter((clip) => {
+      if (clip.type !== 'audio') return false;
+      const track = trackMap.get(clip.trackId);
+      if (track?.muted || clip.audio.muted) return false;
+      const url = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+      return Boolean(url);
+    });
+  }, [project.clips, trackMap, assetUrlMap]);
+
+  const showPreviousUnderlay =
+    Boolean(previousScene) &&
+    activeScene !== undefined &&
+    activeScene.transitionIn.type !== 'none' &&
+    sceneLocalTime < activeScene.transitionIn.duration;
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: project.settings.backgroundColor || '#ffffff', overflow: 'hidden' }}>
+      {showPreviousUnderlay && (
+        <SceneBackdrop
+          scene={previousScene}
+          defaultBg={project.settings.backgroundColor}
+          width={width}
+          height={height}
+        />
+      )}
+
+      <AbsoluteFill
+        style={{
+          opacity: transition.opacity,
+          transform: `translateX(${transition.translateXPercent}%) scale(${transition.scale})`,
+          clipPath: transition.clipPath,
+        }}
+      >
+        <SceneBackdrop
+          scene={activeScene}
+          defaultBg={project.settings.backgroundColor}
+          width={width}
+          height={height}
+        />
+
+        {visibleVisualClips.map((clip) => {
+          const url = clip.assetId ? assetUrlMap[clip.assetId] : undefined;
+          const startFrame = secondsToFrames(clip.startTime, fps);
+          const durationFrames = Math.max(1, secondsToFrames(clip.duration, fps));
+          if (clip.type === 'video') {
+            return (
+              <Sequence key={clip.id} from={startFrame} durationInFrames={durationFrames} layout="none">
+                <VisualClipLayer clip={clip} currentTime={currentTime} fps={fps} assetUrl={url} />
+              </Sequence>
+            );
+          }
+          return (
+            <VisualClipLayer
+              key={clip.id}
+              clip={clip}
+              currentTime={currentTime}
+              fps={fps}
+              assetUrl={url}
+            />
+          );
+        })}
+      </AbsoluteFill>
+
+      {transition.blackOverlayOpacity > 0.005 && (
+        <AbsoluteFill
+          style={{
+            backgroundColor: '#000000',
+            opacity: transition.blackOverlayOpacity,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
+      {audioClips.map((clip) => {
+        const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+        if (!src) return null;
+        const fromFrame = secondsToFrames(clip.startTime, fps);
+        const durationFrames = Math.max(1, secondsToFrames(clip.duration, fps));
+        const startFrom = secondsToFrames(clip.trimStart, fps);
+        return (
+          <Sequence key={clip.id} from={fromFrame} durationInFrames={durationFrames}>
+            <Audio
+              src={src}
+              startFrom={startFrom}
+              loop={clip.audio.loop}
+              volume={(localFrame) =>
+                evaluateAudioVolumeAtTime(clip, clip.startTime + localFrame / fps)
+              }
+            />
+          </Sequence>
+        );
+      })}
+    </AbsoluteFill>
+  );
+};

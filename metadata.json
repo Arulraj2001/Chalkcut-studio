@@ -1,0 +1,6 @@
+{
+  "name": "ChalkCut Studio",
+  "description": "Free browser-based educational video editor with Simple Scene Mode, Multitrack Timeline, local Piper TTS narration, and client-side Remotion video export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
