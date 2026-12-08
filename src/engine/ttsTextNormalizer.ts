@@ -26,7 +26,8 @@ const COMMON_ACRONYMS = new Set([
   'OS', 'DBMS', 'SQL', 'HTTP', 'HTTPS', 'HTML', 'CSS', 'API', 'URL', 'DNS', 'TCP',
   'IP', 'LAN', 'WAN', 'MAN', 'PAN', 'VPN', 'SSL', 'TLS', 'PDF', 'GUI', 'CLI', 'IOT',
   'AI', 'ML', 'OCR', 'OTP', 'UPI', 'ATM', 'PIN', 'KYC', 'RBI', 'SBI', 'GDP', 'GNP',
-  'GST', 'UPSC', 'SSC', 'IBPS', 'MCQ', 'DNA', 'RNA', 'ATP', 'PH', 'LED', 'LCD',
+  'GST', 'UPSC', 'SSC', 'IBPS', 'CGL', 'CHSL', 'RRB', 'IAS', 'IPS', 'ISRO', 'DRDO',
+  'SEBI', 'MCQ', 'DNA', 'RNA', 'ATP', 'PH', 'LED', 'LCD', 'LPA', 'EMI', 'HCF', 'LCM',
   'ASCII', 'UTF', 'JSON', 'XML', 'FIFO', 'LIFO', 'CRUD', 'OOP', 'MVC', 'EXIM',
 ]);
 
@@ -141,8 +142,27 @@ const PHONETIC_TAMIL_MAP: Record<string, string> = {
   Algorithm: 'அல்காரிதம்',
 };
 
+function preExpandDottedTokens(raw: string, lang: VoiceLangGroup): string {
+  return raw
+    .replace(/\b(\d{1,3}(?:,\d{2,3})+)\b/g, (num) => num.replace(/,/g, ''))
+    .replace(/₹\s*(\d+(?:\.\d+)?)/g, (_m, n) =>
+      lang === 'hi' ? `${n} रुपये` : lang === 'ta' ? `${n} ரூபாய்` : `${n} rupees`,
+    )
+    .replace(/\bRs\.?\s*(\d+(?:\.\d+)?)\b/gi, (_m, n) =>
+      lang === 'hi' ? `${n} रुपये` : lang === 'ta' ? `${n} ரூபாய்` : `${n} rupees`,
+    )
+    .replace(/\bkm\s*\/\s*hrs?\b/gi, lang === 'en' ? 'kilometres per hour' : 'km per hour')
+    .replace(/\bm\s*\/\s*s\b/gi, lang === 'en' ? 'metres per second' : 'm per s')
+    .replace(/\bArt\.?\s*(\d+)\b/g, 'Article $1')
+    .replace(/\bSec\.?\s*(\d+)\b/g, 'Section $1')
+    .replace(/\bQ\.?\s*(\d+)\b/g, 'Question $1')
+    .replace(/\bvs\.?\b/gi, lang === 'hi' ? 'बनाम' : lang === 'ta' ? 'எதிர்' : 'versus')
+    .replace(/\be\.g\.\b/gi, lang === 'hi' ? 'उदाहरण के लिए' : lang === 'ta' ? 'உதாரணமாக' : 'for example')
+    .replace(/\bi\.e\.\b/gi, lang === 'hi' ? 'अर्थात' : lang === 'ta' ? 'அதாவது' : 'that is');
+}
+
 function normalizeTokensForLanguage(raw: string, lang: VoiceLangGroup): string {
-  let out = raw
+  let out = preExpandDottedTokens(raw, lang)
     // Remove markdown clutter while preserving spacing
     .replace(/^#{1,6}\s*/gm, '')
     .replace(/`([^`]+)`/g, '$1')
@@ -157,10 +177,7 @@ function normalizeTokensForLanguage(raw: string, lang: VoiceLangGroup): string {
         : lang === 'ta'
           ? `${num} சதவீதம்`
           : `${num} percent`,
-    )
-    .replace(/\bvs\.?\b/gi, lang === 'hi' ? 'बनाम' : lang === 'ta' ? 'எதிர்' : 'versus')
-    .replace(/\be\.g\.\b/gi, lang === 'hi' ? 'उदाहरण के लिए' : lang === 'ta' ? 'உதாரணமாக' : 'for example')
-    .replace(/\bi\.e\.\b/gi, lang === 'hi' ? 'अर्थात' : lang === 'ta' ? 'அதாவது' : 'that is');
+    );
 
   if (lang === 'en') {
     out = out.replace(/\b([A-Z]{2,5})\b/g, (tok) =>
@@ -205,7 +222,7 @@ export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): Proso
 
     for (const part of boldParts) {
       const isBoldSpan = part.startsWith('**') && part.endsWith('**') && part.length > 4;
-      const inner = isBoldSpan ? part.slice(2, -2) : part;
+      const inner = preExpandDottedTokens(isBoldSpan ? part.slice(2, -2) : part, lang);
 
       // Sub-split long text by sentence terminators so pauses align cleanly with grammar
       const sentences = inner.match(/[^.!?।\n]+[.!?।]*\s*/g) ?? [inner];

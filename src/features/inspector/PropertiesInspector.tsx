@@ -4,6 +4,7 @@ import {
   Crop,
   Diamond,
   ImagePlus,
+  Layers,
   Mic,
   Play,
   RefreshCw,
@@ -40,6 +41,12 @@ import {
 } from '../../engine/piperTtsEngine';
 import { buildTimedCaptionsForProject, exportCaptionsToSrt } from '../../engine/captionEngine';
 import { MCQ_THEME_LIST } from '../../engine/mcqThemeRegistry';
+import {
+  countMatchingClipsForBulk,
+  inferClipSemanticRole,
+  type BulkPropertyCategory,
+  type BulkTargetScope,
+} from '../../engine/bulkStyleEngine';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface PropertiesInspectorProps {
@@ -122,6 +129,9 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
   const relayoutScene = useEditorStore((s) => s.relayoutScene);
   const regenerateSceneNarration = useEditorStore((s) => s.regenerateSceneNarration);
   const rebuildMcqScene = useEditorStore((s) => s.rebuildMcqScene);
+  const applyClipPropertiesToAll = useEditorStore((s) => s.applyClipPropertiesToAll);
+  const applySceneStyleToAll = useEditorStore((s) => s.applySceneStyleToAll);
+  const applyMcqSettingsToAll = useEditorStore((s) => s.applyMcqSettingsToAll);
   const pushToast = useEditorStore((s) => s.pushToast);
   const updateClip = useEditorStore((s) => s.updateClip);
   const batchUpdateSelectedClips = useEditorStore((s) => s.batchUpdateSelectedClips);
@@ -149,6 +159,8 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
   const [mcqDraft, setMcqDraft] = useState<McqQuestionItem | null>(null);
   const [mcqThemeDraft, setMcqThemeDraft] = useState<McqThemeId>('competitive-exam');
   const [mcqBusy, setMcqBusy] = useState(false);
+  const [bulkScope, setBulkScope] = useState<BulkTargetScope>('matching-role');
+  const [includeCorrectOptionStates, setIncludeCorrectOptionStates] = useState(false);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
   const selectedClip: Clip | undefined =
@@ -200,6 +212,61 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
   }, [activeSceneId]);
 
   const currentSec = framesToSeconds(currentFrame, project.settings.fps);
+  const otherSceneCount = Math.max(0, project.scenes.length - 1);
+  const mcqSceneCount = project.scenes.filter((s) => Boolean(s.mcqMeta)).length;
+
+  const effectiveBulkScope: BulkTargetScope =
+    bulkScope === 'all-text' && selectedClip?.type !== 'text'
+      ? 'matching-role'
+      : bulkScope === 'all-shapes' &&
+          selectedClip?.type !== 'shape' &&
+          selectedClip?.type !== 'overlay'
+        ? 'matching-role'
+        : bulkScope;
+
+  const selectedRoleInfo = selectedClip ? inferClipSemanticRole(selectedClip) : null;
+  const bulkMatchCount = selectedClip
+    ? countMatchingClipsForBulk(project, selectedClip, effectiveBulkScope)
+    : 0;
+
+  const handleApplySceneBulk = (
+    fields: Array<'paperTheme' | 'backgroundColor' | 'transitionIn' | 'mcqThemeId'>,
+    label: string,
+  ) => {
+    if (!activeScene) return;
+    const count = applySceneStyleToAll({ sourceSceneId: activeScene.id, fields });
+    if (count === 0) {
+      pushToast('info', 'Add more slides to sync scene styles across the deck.');
+    } else {
+      pushToast('success', `Applied ${label} across all ${count} slide${count === 1 ? '' : 's'} (Ctrl+Z to undo).`);
+    }
+  };
+
+  const handleApplyClipBulk = (
+    categories: BulkPropertyCategory[],
+    actionLabel: string,
+    overrideScope?: BulkTargetScope,
+  ) => {
+    if (!selectedClip) return;
+    const scope = overrideScope ?? effectiveBulkScope;
+    const updated = applyClipPropertiesToAll({
+      sourceClipId: selectedClip.id,
+      scope,
+      categories,
+      includeCorrectOptionStates,
+    });
+    if (updated === 0) {
+      pushToast(
+        'info',
+        `No other matching ${selectedRoleInfo?.label ?? 'elements'} found across slides.`,
+      );
+    } else {
+      pushToast(
+        'success',
+        `Applied ${actionLabel} to ${updated} matching element${updated === 1 ? '' : 's'} (Ctrl+Z to undo).`,
+      );
+    }
+  };
 
   // --- Scene Properties Inspector (when no clip selected) ---
   if (!selectedClip) {
@@ -287,6 +354,16 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
               className="h-8 w-9 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
             />
           </div>
+          {otherSceneCount > 0 && (
+            <button
+              type="button"
+              onClick={() => handleApplySceneBulk(['backgroundColor'], 'Background Color')}
+              className="w-full min-h-[30px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Layers className="h-3 w-3" />
+              <span>Apply Background to All {project.scenes.length} Slides</span>
+            </button>
+          )}
         </div>
 
         <div className="space-y-3 border-t border-slate-200 pt-4">
@@ -366,6 +443,31 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                 <option value="study-spread">Study Spread</option>
               </select>
             </div>
+            {otherSceneCount > 0 && (
+              <div className="grid grid-cols-1 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleApplySceneBulk(['paperTheme'], 'Paper Theme')}
+                  className="w-full min-h-[30px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Layers className="h-3 w-3 text-blue-600" />
+                  <span>Apply Paper Theme to All {project.scenes.length} Slides</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleApplySceneBulk(
+                      ['backgroundColor', 'paperTheme', 'transitionIn'],
+                      'Scene BG, Paper & Transition',
+                    )
+                  }
+                  className="w-full min-h-[32px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                >
+                  <Layers className="h-3 w-3" />
+                  <span>Apply BG + Paper + Transition to All Slides</span>
+                </button>
+              </div>
+            )}
             <div>
               <label htmlFor="scene-layout-kind" className="block text-[11px] font-medium text-slate-600">
                 Slide Layout
@@ -855,6 +957,74 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                   {mcqBusy ? 'Updating...' : 'Apply & Re-Voice'}
                 </button>
               </div>
+
+              {mcqSceneCount > 1 && (
+                <div className="rounded-lg border border-amber-200 bg-white/90 p-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                    <span className="inline-flex items-center gap-1">
+                      <Layers className="h-3 w-3" />
+                      Apply to All {mcqSceneCount} MCQ Slides
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={mcqBusy}
+                      onClick={() => {
+                        const updated = applyMcqSettingsToAll({ themeId: mcqThemeDraft });
+                        pushToast(
+                          updated > 0 ? 'success' : 'info',
+                          updated > 0
+                            ? `Applied "${mcqThemeDraft}" MCQ colors to ${updated} MCQ slides (Ctrl+Z to undo).`
+                            : 'No MCQ slides updated.',
+                        );
+                      }}
+                      className="min-h-[30px] rounded-md border border-amber-200 bg-amber-50 px-2 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Theme Colors Only
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mcqBusy}
+                      onClick={() => {
+                        const updated = applyMcqSettingsToAll({
+                          timerSeconds: mcqDraft.timerSeconds,
+                          stages: mcqDraft.stages,
+                        });
+                        pushToast(
+                          updated > 0 ? 'success' : 'info',
+                          updated > 0
+                            ? `Updated timer (${mcqDraft.timerSeconds}s) & stages on ${updated} MCQ slides.`
+                            : 'No MCQ slides updated.',
+                        );
+                      }}
+                      className="min-h-[30px] rounded-md border border-amber-200 bg-amber-50 px-2 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Timer &amp; Stages Only
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={mcqBusy}
+                    onClick={() => {
+                      const updated = applyMcqSettingsToAll({
+                        themeId: mcqThemeDraft,
+                        timerSeconds: mcqDraft.timerSeconds,
+                        stages: mcqDraft.stages,
+                      });
+                      pushToast(
+                        updated > 0 ? 'success' : 'info',
+                        updated > 0
+                          ? `Synced theme, ${mcqDraft.timerSeconds}s timer & stages to all ${updated} MCQ slides (Ctrl+Z to undo).`
+                          : 'No MCQ slides updated.',
+                      );
+                    }}
+                    className="w-full min-h-[30px] rounded-md bg-amber-700 px-2 text-[11px] font-semibold text-white hover:bg-amber-800"
+                  >
+                    Sync Theme + Timer + Stages to All {mcqSceneCount} MCQs
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1165,6 +1335,22 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                     ))}
                   </div>
                 </div>
+                {otherSceneCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleApplyClipBulk(['typography'], 'Font & Text Style')}
+                    className="w-full min-h-[32px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/80 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>
+                      Apply Font &amp; Text Style to All{' '}
+                      {effectiveBulkScope === 'all-text'
+                        ? 'Text Clips'
+                        : `${selectedRoleInfo?.label ?? 'Matching Clips'}`}{' '}
+                      ({bulkMatchCount})
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1419,6 +1605,22 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                     )}
                   </div>
                 )}
+                {otherSceneCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleApplyClipBulk(['boxStyle'], 'Box Style & Colors')}
+                    className="w-full min-h-[32px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/80 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>
+                      Apply Box Style to All{' '}
+                      {effectiveBulkScope === 'all-shapes'
+                        ? 'Boxes'
+                        : `${selectedRoleInfo?.label ?? 'Matching Clips'}`}{' '}
+                      ({bulkMatchCount})
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1632,6 +1834,153 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                 />
               </div>
             </div>
+
+            {project.scenes.length > 1 && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                    <span className="text-xs font-bold text-indigo-950">Apply to All Slides</span>
+                  </div>
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-indigo-700 border border-indigo-200">
+                    {bulkMatchCount} matching
+                  </span>
+                </div>
+
+                <div className="text-[11px] text-slate-600 flex items-center justify-between">
+                  <span>Detected role:</span>
+                  <span className="font-semibold text-slate-900">{selectedRoleInfo?.label}</span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBulkScope('matching-role')}
+                    className={`rounded-md px-2 py-1 text-[10px] font-semibold border transition-colors ${
+                      effectiveBulkScope === 'matching-role'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Same Role ({selectedRoleInfo?.label})
+                  </button>
+                  {selectedClip.type === 'text' && (
+                    <button
+                      type="button"
+                      onClick={() => setBulkScope('all-text')}
+                      className={`rounded-md px-2 py-1 text-[10px] font-semibold border transition-colors ${
+                        effectiveBulkScope === 'all-text'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      All Text Across Deck
+                    </button>
+                  )}
+                  {(selectedClip.type === 'shape' || selectedClip.type === 'overlay') && (
+                    <button
+                      type="button"
+                      onClick={() => setBulkScope('all-shapes')}
+                      className={`rounded-md px-2 py-1 text-[10px] font-semibold border transition-colors ${
+                        effectiveBulkScope === 'all-shapes'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      All Boxes Across Deck
+                    </button>
+                  )}
+                </div>
+
+                {selectedRoleInfo?.role === 'mcq-option-card' && (
+                  <label className="flex items-start gap-2 rounded-lg border border-indigo-200/70 bg-white/80 p-2 text-[11px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeCorrectOptionStates}
+                      onChange={(e) => setIncludeCorrectOptionStates(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    <span>
+                      Also overwrite <strong>Correct Answer (Green)</strong> highlight cards
+                    </span>
+                  </label>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {selectedClip.type === 'text' && (
+                    <button
+                      type="button"
+                      disabled={bulkMatchCount === 0}
+                      onClick={() => handleApplyClipBulk(['typography'], 'Font & Text Style')}
+                      className="min-h-[30px] rounded-md border border-indigo-200 bg-white px-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100/70 disabled:opacity-40"
+                    >
+                      Sync Font &amp; Color
+                    </button>
+                  )}
+                  {(selectedClip.type === 'shape' || selectedClip.type === 'overlay') && (
+                    <button
+                      type="button"
+                      disabled={bulkMatchCount === 0}
+                      onClick={() => handleApplyClipBulk(['boxStyle'], 'Box Style & Colors')}
+                      className="min-h-[30px] rounded-md border border-indigo-200 bg-white px-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100/70 disabled:opacity-40"
+                    >
+                      Sync Box Style
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={bulkMatchCount === 0}
+                    onClick={() => handleApplyClipBulk(['boxSize'], 'Width & Height')}
+                    className="min-h-[30px] rounded-md border border-indigo-200 bg-white px-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100/70 disabled:opacity-40"
+                  >
+                    Sync Size (W/H)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkMatchCount === 0}
+                    onClick={() => handleApplyClipBulk(['position'], 'Position & Opacity')}
+                    className="min-h-[30px] rounded-md border border-indigo-200 bg-white px-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100/70 disabled:opacity-40"
+                  >
+                    Sync Position
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkMatchCount === 0}
+                    onClick={() => handleApplyClipBulk(['effects', 'animation'], 'Effects & Motion')}
+                    className="min-h-[30px] rounded-md border border-indigo-200 bg-white px-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100/70 disabled:opacity-40"
+                  >
+                    Sync Effects &amp; Motion
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={bulkMatchCount === 0}
+                  onClick={() =>
+                    handleApplyClipBulk(
+                      [
+                        ...(selectedClip.type === 'text' ? (['typography'] as const) : []),
+                        ...(selectedClip.type === 'shape' || selectedClip.type === 'overlay'
+                          ? (['boxStyle'] as const)
+                          : []),
+                        'boxSize',
+                        'position',
+                        'effects',
+                        'animation',
+                      ],
+                      'All Styling, Size & Motion',
+                    )
+                  }
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>
+                    Apply All Styling &amp; Size to {bulkMatchCount} Matching{' '}
+                    {bulkMatchCount === 1 ? 'Slide' : 'Slides'}
+                  </span>
+                </button>
+              </div>
+            )}
           </>
         )}
 
@@ -1700,6 +2049,20 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                   ))}
                 </select>
               </div>
+
+              {project.scenes.length > 1 && (
+                <button
+                  type="button"
+                  disabled={bulkMatchCount === 0}
+                  onClick={() => handleApplyClipBulk(['animation'], 'Animation & Easing')}
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>
+                    Apply Motion to All {selectedRoleInfo?.label ?? 'Matching Clips'} ({bulkMatchCount})
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Keyframes Editor */}
@@ -1885,6 +2248,20 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
             >
               Reset Effects
             </button>
+
+            {project.scenes.length > 1 && (
+              <button
+                type="button"
+                disabled={bulkMatchCount === 0}
+                onClick={() => handleApplyClipBulk(['effects'], 'Visual Effects')}
+                className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>
+                  Apply Effects to All {selectedRoleInfo?.label ?? 'Matching Clips'} ({bulkMatchCount})
+                </span>
+              </button>
+            )}
           </div>
         )}
 

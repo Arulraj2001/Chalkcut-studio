@@ -5,6 +5,11 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const ISOLATION_HEADERS = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'credentialless',
+};
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -21,6 +26,9 @@ export default defineConfig(() => {
           theme_color: '#ffffff',
           background_color: '#ffffff',
           display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone'],
+          orientation: 'any',
+          categories: ['education', 'multimedia', 'productivity'],
           start_url: '/',
           scope: '/',
           icons: [
@@ -45,7 +53,13 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          // Include .mjs so Vite-emitted pdf.worker.min-*.mjs is cached for full offline PDF extraction
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/assets\//, /^\/src\/assets\//],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
             {
@@ -76,6 +90,21 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              // Cache ONNX Runtime WASM + Piper phonemizer WASM/data from jsDelivr for offline neural TTS
+              urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'tts-wasm-cdn-cache',
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {
@@ -93,8 +122,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
@@ -104,18 +133,39 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 2500,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler|zustand)[\\/]/ },
+              { name: 'vendor-remotion', test: /node_modules[\\/](@remotion|remotion)[\\/]/ },
+              { name: 'vendor-pdf', test: /node_modules[\\/]pdfjs-dist[\\/]/ },
+              { name: 'vendor-onnx', test: /node_modules[\\/](onnxruntime-web|@mintplex-labs[\\/]piper-tts-web)[\\/]/ },
+              { name: 'vendor-media', test: /node_modules[\\/](@mediabunny|mediabunny)[\\/]/ },
+              { name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion|roughjs|lucide-react)[\\/]/ },
+            ],
+          },
+        },
       },
     },
     optimizeDeps: {
       exclude: ['@mintplex-labs/piper-tts-web'],
     },
     server: {
+      headers: ISOLATION_HEADERS,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+    preview: {
+      headers: ISOLATION_HEADERS,
     },
   };
 });

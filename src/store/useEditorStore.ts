@@ -32,6 +32,13 @@ import {
   type SynthesizedMcqSceneAudio,
 } from '../engine/mcqSceneBuilder';
 import { synthesizeCountdownWav } from '../engine/audioSynth';
+import {
+  applySceneStyleToAllScenes,
+  applyStyleToMatchingClips,
+  type BulkPropertyCategory,
+  type BulkTargetScope,
+  type SceneBulkField,
+} from '../engine/bulkStyleEngine';
 import { generatePiperNarration } from '../engine/piperTtsEngine';
 import type { ContentLanguage, GeneratedDeckPlan } from '../engine/textToSlidesEngine';
 import {
@@ -230,6 +237,21 @@ interface EditorState {
   duplicateSelectedClips: () => void;
   deleteSelectedClips: () => void;
   batchUpdateSelectedClips: (patch: { opacity?: number; duration?: number; muted?: boolean }) => void;
+  applyClipPropertiesToAll: (params: {
+    sourceClipId: string;
+    scope: BulkTargetScope;
+    categories: BulkPropertyCategory[];
+    includeCorrectOptionStates?: boolean;
+  }) => number;
+  applySceneStyleToAll: (params: {
+    sourceSceneId: string;
+    fields: SceneBulkField[];
+  }) => number;
+  applyMcqSettingsToAll: (params: {
+    timerSeconds?: number;
+    themeId?: McqThemeId;
+    stages?: McqQuestionItem['stages'];
+  }) => number;
   replaceClipAsset: (clipId: string, asset: MediaAsset) => void;
   replaceClipInlineImage: (clipId: string, name: string, dataUrl: string) => void;
   upsertKeyframe: (clipId: string, kf: Keyframe) => void;
@@ -1874,6 +1896,153 @@ export const useEditorStore = create<EditorState>((set, get) => {
           };
         }),
       }));
+    },
+
+    applyClipPropertiesToAll: ({ sourceClipId, scope, categories, includeCorrectOptionStates }) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return 0;
+      const source = proj.clips.find((c) => c.id === sourceClipId);
+      if (!source) return 0;
+      const res = applyStyleToMatchingClips({
+        project: proj,
+        sourceClip: source,
+        scope,
+        categories,
+        includeCorrectOptionStates,
+      });
+      if (res.updatedCount === 0) {
+        return 0;
+      }
+      commitProjectMutation(() => res.nextProject);
+      return res.updatedCount;
+    },
+
+    applySceneStyleToAll: ({ sourceSceneId, fields }) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return 0;
+      const srcScene = proj.scenes.find((s) => s.id === sourceSceneId);
+      if (!srcScene) return 0;
+      const res = applySceneStyleToAllScenes({
+        project: proj,
+        fields,
+        paperTheme: srcScene.paperTheme,
+        backgroundColor: srcScene.backgroundColor,
+        transitionIn: srcScene.transitionIn,
+        mcqThemeId: srcScene.mcqThemeId,
+      });
+      commitProjectMutation(() => res.nextProject);
+      return res.updatedScenes;
+    },
+
+    applyMcqSettingsToAll: ({ timerSeconds, themeId, stages }) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return 0;
+      const mcqScenes = proj.scenes.filter((s) => Boolean(s.mcqMeta));
+      if (mcqScenes.length === 0) return 0;
+
+      const totalQ = mcqScenes.length;
+      const scoring = proj.mcqConfig?.scoring ?? {
+        enabled: false,
+        pointsPerCorrect: 1,
+        negativeMark: 0,
+        showRunningBadge: false,
+        includeScoreSummary: false,
+      };
+      const lang = proj.settings.defaultLanguage ?? 'en';
+      const rebuiltScenesMap = new Map<string, Scene>();
+      const rebuiltVisualClips: Clip[] = [];
+      let cursor = 0;
+      let qCounter = 0;
+
+      const nextScenesRaw = proj.scenes.map((sc) => {
+        if (!sc.mcqMeta) {
+          const out = { ...sc, startTime: roundTime(cursor) };
+          cursor += out.duration;
+          return out;
+        }
+        const nextMeta: McqQuestionItem = {
+          ...sc.mcqMeta,
+          ...(timerSeconds !== undefined ? { timerSeconds: Math.max(3, timerSeconds) } : {}),
+          ...(stages ? { stages: { ...stages } } : {}),
+        };
+        const useThemeId = themeId ?? sc.mcqThemeId ?? proj.mcqConfig?.themeId ?? 'competitive-exam';
+        const useTimerStyle = sc.mcqTimerStyle ?? proj.mcqConfig?.timerStyle ?? 'ring';
+        const built = buildMcqQuestionSceneAndClips({
+          item: nextMeta,
+          index: qCounter++,
+          totalQuestions: totalQ,
+          sceneId: sc.id,
+          startTime: cursor,
+          aspectRatio: proj.settings.aspectRatio,
+          themeId: useThemeId,
+          timerStyle: useTimerStyle,
+          scoring,
+          language: lang,
+        });
+        // Preserve custom A1 audio duration if longer so existing audio clips stay unbroken
+        const existingAudioDur = proj.clips
+          .filter((c) => c.sceneId === sc.id && c.type === 'audio' && c.trackId === 'A1')
+          .reduce((mx, c) => Math.max(mx, c.duration), 0);
+        const keptDur = existingAudioDur > 0 && timerSeconds === undefined && !stages
+          ? sc.duration
+          : Math.max(built.scene.duration, existingAudioDur > 0 ? existingAudioDur + 0.4 : 0);
+
+        const finalSc: Scene = {
+          ...built.scene,
+          duration: roundTime(keptDur),
+          order: sc.order,
+          narrationScript: sc.narrationScript,
+          notes: sc.notes,
+          narrationClipId: sc.narrationClipId,
+        };
+        rebuiltScenesMap.set(sc.id, finalSc);
+        for (const vc of built.clips) {
+          rebuiltVisualClips.push(vc);
+        }
+        cursor += finalSc.duration;
+        return finalSc;
+      });
+
+      const nextScenes = recalculateSceneTimings(nextScenesRaw);
+      const oldStartById = new Map(proj.scenes.map((s) => [s.id, s.startTime]));
+      const preservedClips = proj.clips
+        .filter((c) => {
+          if (!c.sceneId || !rebuiltScenesMap.has(c.sceneId)) return true;
+          return c.type === 'audio';
+        })
+        .map((c) => {
+          if (!c.sceneId) return c;
+          const oldStart = oldStartById.get(c.sceneId);
+          const newSc = nextScenes.find((s) => s.id === c.sceneId);
+          if (oldStart !== undefined && newSc && newSc.startTime !== oldStart) {
+            return { ...c, startTime: roundTime(Math.max(0, c.startTime + (newSc.startTime - oldStart))) };
+          }
+          return c;
+        });
+
+      const syncedVisuals = rebuiltVisualClips.map((vc) => {
+        const mappedSc = vc.sceneId ? nextScenes.find((s) => s.id === vc.sceneId) : undefined;
+        const oldScStart = vc.sceneId ? rebuiltScenesMap.get(vc.sceneId)?.startTime : undefined;
+        if (mappedSc && oldScStart !== undefined && mappedSc.startTime !== oldScStart) {
+          return { ...vc, startTime: roundTime(Math.max(0, vc.startTime + (mappedSc.startTime - oldScStart))) };
+        }
+        return vc;
+      });
+
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: nextScenes,
+        clips: [...preservedClips, ...syncedVisuals],
+        mcqConfig:
+          p.mcqConfig
+            ? {
+                ...p.mcqConfig,
+                ...(themeId ? { themeId } : {}),
+                ...(timerSeconds !== undefined ? { defaultTimerSeconds: Math.max(3, timerSeconds) } : {}),
+              }
+            : p.mcqConfig,
+      }));
+      return mcqScenes.length;
     },
 
     replaceClipAsset: (clipId, asset) => {

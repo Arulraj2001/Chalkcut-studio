@@ -55,7 +55,7 @@ const ONNX_WASM_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1
 const PIPER_WASM_BASE = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize';
 
 export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
-  // --- ENGLISH (FEMALE & MALE: US, UK, INDIAN) ---
+  // --- ENGLISH (US, UK & AUTHENTIC INDIAN ENGLISH FEMALE & MALE) ---
   {
     id: 'en_US-hfc_female-medium',
     modelKey: 'en_US-hfc_female-medium',
@@ -71,6 +71,63 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     piperSupported: true,
     sampleSentence: 'Welcome to ChalkCut Studio. Today we break down this topic clearly.',
     notes: 'Warm, articulate female educator voice cached locally in OPFS.',
+  },
+  {
+    id: 'en_IN-vctk_p248-female',
+    modelKey: 'en_GB-vctk-medium',
+    onnxPath: 'en/en_GB/vctk/medium/en_GB-vctk-medium.onnx',
+    speakerId: 87,
+    label: 'Priya · Indian English Studio (Female)',
+    gender: 'female',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Kore',
+    sampleSentence: 'Namaste students! Today we will learn this concept clearly step by step.',
+    notes: 'Authentic Indian-English female speaker (VCTK p248). Shares one 73 MB ONNX file with Vikram Male.',
+  },
+  {
+    id: 'en_IN-l2arctic_svbi-female',
+    modelKey: 'en_US-l2arctic-medium',
+    onnxPath: 'en/en_US/l2arctic/medium/en_US-l2arctic-medium.onnx',
+    speakerId: 2,
+    label: 'Ananya · Indian English Warm (Female)',
+    gender: 'female',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Aoede',
+    sampleSentence: 'Let us carefully review the key formula and solved example together.',
+    notes: 'Natural Hindi-L1 Indian English female teacher voice (L2-ARCTIC SVBI). Clear Indian syllable cadence.',
+  },
+  {
+    id: 'en_IN-l2arctic_tni-female',
+    modelKey: 'en_US-l2arctic-medium',
+    onnxPath: 'en/en_US/l2arctic/medium/en_US-l2arctic-medium.onnx',
+    speakerId: 9,
+    label: 'Kavya · Indian English Classroom (Female)',
+    gender: 'female',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Leda',
+    sampleSentence: 'Notice the difference between both statements before choosing the correct option.',
+    notes: 'Measured Indian-English female classroom voice (L2-ARCTIC TNI). Shares one model with Ananya, Arjun & Rohan.',
   },
   {
     id: 'en_US-lessac-medium',
@@ -195,6 +252,63 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     geminiVoiceName: 'Orus',
     sampleSentence: 'Hello students! Let us solve this reasoning and aptitude problem cleanly.',
     notes: 'Natural Indian-English accent tailored for competitive exam coaching (~111 Hz).',
+  },
+  {
+    id: 'en_IN-vctk_p251-male',
+    modelKey: 'en_GB-vctk-medium',
+    onnxPath: 'en/en_GB/vctk/medium/en_GB-vctk-medium.onnx',
+    speakerId: 92,
+    label: 'Vikram · Indian English Studio (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Charon',
+    sampleSentence: 'Welcome back to class! Let us crack this exam question with a fast shortcut.',
+    notes: 'Authentic Indian-English male narrator (VCTK p251). Shares the VCTK ONNX file with Priya Female.',
+  },
+  {
+    id: 'en_IN-l2arctic_rrbi-male',
+    modelKey: 'en_US-l2arctic-medium',
+    onnxPath: 'en/en_US/l2arctic/medium/en_US-l2arctic-medium.onnx',
+    speakerId: 19,
+    label: 'Arjun · Indian English Clear (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Orus',
+    sampleSentence: 'First, identify the given values and apply the ratio formula directly.',
+    notes: 'Clear Hindi-L1 Indian English male coaching voice (L2-ARCTIC RRBI). Easy for Indian students to follow.',
+  },
+  {
+    id: 'en_IN-l2arctic_asi-male',
+    modelKey: 'en_US-l2arctic-medium',
+    onnxPath: 'en/en_US/l2arctic/medium/en_US-l2arctic-medium.onnx',
+    speakerId: 10,
+    label: 'Rohan · Indian English Deep (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Fenrir',
+    sampleSentence: 'Pay close attention to this rule so you never lose marks on tricky options.',
+    notes: 'Steady Indian-English male educator voice (L2-ARCTIC ASI). Shares L2-ARCTIC weights with Arjun, Ananya & Kavya.',
   },
   {
     id: 'en_GB-alan-medium',
@@ -1317,7 +1431,11 @@ export function pickSystemSpeechVoice<T extends SystemVoiceCandidate>(
   const oppositeRegex = gender === 'male' ? FEMALE_OS_VOICE_REGEX : MALE_OS_VOICE_REGEX;
 
   const isTargetGender = (v: T) => targetRegex.test(v.name) && !oppositeRegex.test(v.name);
-  const exactGender = exactLocale.find(isTargetGender) ?? langMatches.find(isTargetGender);
+  const exactGender =
+    exactLocale.find((v) => isTargetGender(v) && /\b(?:natural|online)\b/i.test(v.name)) ??
+    exactLocale.find(isTargetGender) ??
+    langMatches.find((v) => isTargetGender(v) && /\b(?:natural|online)\b/i.test(v.name)) ??
+    langMatches.find(isTargetGender);
   if (exactGender) {
     return { voice: exactGender, pitchHint: 1, matchedGender: true, hasLangVoice: true };
   }

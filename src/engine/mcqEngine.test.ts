@@ -4,11 +4,19 @@ import { concatenateWavSegments, decodePcmWavBuffer, encodeFloat32ToWavBlob, syn
 import { evaluateCountdownState } from './timelineMath';
 import { DEFAULT_MCQ_STAGE_FLAGS, parseMcqMaterial } from './mcqParserEngine';
 import {
+  buildBaseMcqProjectShell,
   buildMcqQuestionSceneAndClips,
   buildMcqScoreSummarySceneAndClips,
   buildMcqStageScripts,
 } from './mcqSceneBuilder';
+import {
+  applySceneStyleToAllScenes,
+  applyStyleToMatchingClips,
+  countMatchingClipsForBulk,
+  inferClipSemanticRole,
+} from './bulkStyleEngine';
 import { MCQ_THEME_LIST } from './mcqThemeRegistry';
+import { useEditorStore } from '../store/useEditorStore';
 
 const PARSE_DEFAULTS = {
   defaultTimerSeconds: 10,
@@ -215,4 +223,215 @@ Shortcut: T = D / S triangle!`,
   });
   assert.equal(summary.scene.layoutKind, 'mcq-score-summary');
   assert.ok(summary.clips.some((c) => c.shapeStyle?.kind === 'scoreboard-card' && c.shapeStyle.sketchMeta?.scoreSummary?.maxScore === 4));
+});
+
+test('MCQ Bulk Style Sync updates cards, option typography, green-state guard, theme/timer sync, and supports 1-step Undo', () => {
+  const raw = `Q1. Which gas is most abundant in Earth atmosphere?
+A. Oxygen
+B. Nitrogen
+C. Argon
+D. Carbon Dioxide
+Ans: B
+Explanation: Nitrogen makes up roughly 78 percent of Earth atmosphere.
+
+Q2. What is the chemical symbol for Gold?
+A. Au
+B. Ag
+C. Fe
+D. Cu
+Ans: A
+Explanation: Aurum gives gold the symbol Au.`;
+
+  const parsed = parseMcqMaterial(raw, PARSE_DEFAULTS);
+  assert.equal(parsed.items.length, 2);
+
+  const scoring = {
+    enabled: true,
+    pointsPerCorrect: 1,
+    negativeMark: 0,
+    showRunningBadge: true,
+    includeScoreSummary: false,
+  };
+  const q1 = buildMcqQuestionSceneAndClips({
+    item: parsed.items[0],
+    index: 0,
+    totalQuestions: 2,
+    sceneId: 'sc_mcq_1',
+    startTime: 0,
+    aspectRatio: '16:9',
+    themeId: 'competitive-exam',
+    timerStyle: 'ring',
+    scoring,
+    language: 'en',
+  });
+  const q2 = buildMcqQuestionSceneAndClips({
+    item: parsed.items[1],
+    index: 1,
+    totalQuestions: 2,
+    sceneId: 'sc_mcq_2',
+    startTime: q1.scene.duration,
+    aspectRatio: '16:9',
+    themeId: 'competitive-exam',
+    timerStyle: 'ring',
+    scoring,
+    language: 'en',
+  });
+
+  const project = buildBaseMcqProjectShell({
+    name: 'Bulk Style MCQ Deck',
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    mcqConfig: {
+      themeId: 'competitive-exam',
+      defaultTimerSeconds: 10,
+      timerStyle: 'ring',
+      scoring,
+    },
+    scenes: [q1.scene, q2.scene],
+    clips: [...q1.clips, ...q2.clips],
+  });
+
+  const q1Card = project.clips.find((c) => c.sceneId === 'sc_mcq_1' && /^Q1\s+Question Card/i.test(c.name))!;
+  const q2Card = project.clips.find((c) => c.sceneId === 'sc_mcq_2' && /^Q2\s+Question Card/i.test(c.name))!;
+  assert.equal(inferClipSemanticRole(q1Card).role, 'mcq-question-card');
+  assert.equal(countMatchingClipsForBulk(project, q1Card, 'matching-role'), 1);
+
+  // Edit Q1 question box styling + apply across deck via bulk engine
+  q1Card.shapeStyle!.fill = '#1E1B4B';
+  q1Card.shapeStyle!.stroke = '#6366F1';
+  q1Card.shapeStyle!.strokeWidth = 4;
+  q1Card.shapeStyle!.borderRadius = 26;
+
+  const boxSynced = applyStyleToMatchingClips({
+    project,
+    sourceClip: q1Card,
+    scope: 'matching-role',
+    categories: ['boxStyle'],
+  });
+  assert.equal(boxSynced.updatedCount, 1);
+  const syncedQ2Card = boxSynced.nextProject.clips.find((c) => c.id === q2Card.id)!;
+  assert.equal(syncedQ2Card.shapeStyle?.fill, '#1E1B4B');
+  assert.equal(syncedQ2Card.shapeStyle?.stroke, '#6366F1');
+  assert.equal(syncedQ2Card.shapeStyle?.borderRadius, 26);
+
+  // Option typography sync updates ALL option texts while leaving actual option wording untouched
+  const optText1 = project.clips.find(
+    (c) => c.sceneId === 'sc_mcq_1' && c.type === 'text' && c.name.includes('Option A Text'),
+  )!;
+  const optText2D = project.clips.find(
+    (c) => c.sceneId === 'sc_mcq_2' && c.type === 'text' && c.name.includes('Option D Text'),
+  )!;
+  const originalQ2OptD = optText2D.textStyle!.text;
+  optText1.textStyle!.fontFamily = 'Poppins';
+  optText1.textStyle!.fontSize = 31;
+  optText1.textStyle!.color = '#0F172A';
+
+  const typoRes = applyStyleToMatchingClips({
+    project,
+    sourceClip: optText1,
+    scope: 'matching-role',
+    categories: ['typography'],
+  });
+  assert.ok(typoRes.updatedCount >= 7);
+  const syncedOpt2D = typoRes.nextProject.clips.find((c) => c.id === optText2D.id)!;
+  assert.equal(syncedOpt2D.textStyle?.fontFamily, 'Poppins');
+  assert.equal(syncedOpt2D.textStyle?.fontSize, 31);
+  assert.equal(syncedOpt2D.textStyle?.text, originalQ2OptD);
+
+  // Option card box sync must preserve reveal-stage green 'correct' cards unless explicitly enabled
+  const optCard1A = project.clips.find(
+    (c) =>
+      c.sceneId === 'sc_mcq_1' &&
+      c.shapeStyle?.kind === 'mcq-option-card' &&
+      c.shapeStyle.sketchMeta?.optionState !== 'correct',
+  )!;
+  const optCard2Correct = project.clips.find(
+    (c) =>
+      c.sceneId === 'sc_mcq_2' &&
+      c.shapeStyle?.kind === 'mcq-option-card' &&
+      c.shapeStyle.sketchMeta?.optionState === 'correct',
+  )!;
+  const optCard2B = project.clips.find(
+    (c) =>
+      c.sceneId === 'sc_mcq_2' &&
+      c.name.includes('Option B') &&
+      c.shapeStyle?.kind === 'mcq-option-card' &&
+      c.shapeStyle.sketchMeta?.optionState !== 'correct',
+  )!;
+  const greenFillBefore = optCard2Correct.shapeStyle!.fill;
+  const yBeforeOpt2B = optCard2B.transform.y;
+  optCard1A.shapeStyle!.fill = '#FEF9C3';
+  optCard1A.transform.x = 140;
+  optCard1A.transform.y = 430;
+
+  const optCardRes = applyStyleToMatchingClips({
+    project,
+    sourceClip: optCard1A,
+    scope: 'matching-role',
+    categories: ['boxStyle', 'position'],
+    includeCorrectOptionStates: false,
+  });
+  const afterCorrect = optCardRes.nextProject.clips.find((c) => c.id === optCard2Correct.id)!;
+  const afterOpt2B = optCardRes.nextProject.clips.find((c) => c.id === optCard2B.id)!;
+  assert.equal(afterCorrect.shapeStyle?.fill, greenFillBefore); // green answer preserved
+  assert.equal(afterOpt2B.shapeStyle?.fill, '#FEF9C3');
+  assert.equal(afterOpt2B.transform.x, 140);
+  assert.equal(afterOpt2B.transform.y, yBeforeOpt2B); // Option B vertical row preserved!
+
+  // Store-level atomic bulk mutation + single-step Undo restores every slide cleanly
+  const getActiveProj = () => {
+    const s = useEditorStore.getState();
+    return s.projects.find((p) => p.id === s.activeProjectId)!;
+  };
+  useEditorStore.setState({
+    projects: [structuredClone(project)],
+    activeProjectId: project.id,
+    activeSceneId: project.scenes[0].id,
+    past: [],
+    future: [],
+    selectedClipIds: [],
+  });
+  const store = useEditorStore.getState();
+  store.updateClip(q1Card.id, {
+    shapeStyle: { ...q1Card.shapeStyle!, fill: '#312E81', borderRadius: 30 },
+  });
+  const count = store.applyClipPropertiesToAll({
+    sourceClipId: q1Card.id,
+    scope: 'matching-role',
+    categories: ['boxStyle'],
+  });
+  assert.equal(count, 1);
+  assert.equal(getActiveProj().clips.find((c) => c.id === q2Card.id)?.shapeStyle?.fill, '#312E81');
+  const sceneSync = store.applySceneStyleToAll({
+    sourceSceneId: 'sc_mcq_1',
+    fields: ['paperTheme'],
+  });
+  assert.equal(sceneSync, 2);
+  const mcqThemeSync = store.applyMcqSettingsToAll({
+    themeId: 'notebook-quiz',
+    timerSeconds: 15,
+  });
+  assert.equal(mcqThemeSync, 2);
+  assert.equal(getActiveProj().scenes[1].mcqThemeId, 'notebook-quiz');
+  assert.equal(getActiveProj().scenes[1].mcqMeta?.timerSeconds, 15);
+
+  // Single undo reverts MCQ theme & timer sync
+  store.undo();
+  assert.equal(getActiveProj().scenes[1].mcqThemeId, 'competitive-exam');
+  // Undo paperTheme + undo clip bulk sync restores Q2 question card original fill
+  store.undo();
+  store.undo();
+  assert.notEqual(
+    getActiveProj().clips.find((c) => c.id === q2Card.id)?.shapeStyle?.fill,
+    '#312E81',
+  );
+
+  // Clean up applySceneStyleToAllScenes direct import verification
+  const directSceneSync = applySceneStyleToAllScenes({
+    project,
+    fields: ['backgroundColor'],
+    backgroundColor: '#F0FDF4',
+  });
+  assert.equal(directSceneSync.updatedScenes, 2);
 });

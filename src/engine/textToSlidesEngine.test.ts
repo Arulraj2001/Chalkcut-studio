@@ -29,6 +29,12 @@ import {
   splitCaptionChunks,
 } from './captionEngine';
 import { checkDeckPlanQuality, checkProjectSlideQuality } from './slideQualityChecker';
+import {
+  applySceneStyleToAllScenes,
+  applyStyleToMatchingClips,
+  countMatchingClipsForBulk,
+  inferClipSemanticRole,
+} from './bulkStyleEngine';
 
 const SAMPLE_TEXT = `# Photosynthesis Revision Notes
 Plants convert light energy into chemical energy inside chloroplasts.
@@ -1079,4 +1085,109 @@ test('planFastRenderSlices compresses a 1-hour (3600s, 108k frames) course via s
 
   const coveredDuration = plan.slices.reduce((acc, s) => acc + s.durationSec, 0);
   assert.ok(Math.abs(coveredDuration - 3600) < 0.1, `Covered duration ${coveredDuration} should equal 3600s`);
+});
+
+test('Text-to-Video Bulk Style Sync updates matching headings, cards, sticky notes, and scene themes without overwriting per-slide text', () => {
+  const deck = generateSlidesOfflineHeuristic({
+    rawText: SAMPLE_TEXT,
+    paperTheme: 'spiral-dotgrid',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+  const proj = buildProjectFromDeckPlan({
+    plan: deck,
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    interSlidePauseSec: 0.5,
+  });
+
+  const headingClips = proj.clips.filter((c) => inferClipSemanticRole(c).role === 'heading-text');
+  assert.ok(headingClips.length >= 2, 'Expected multiple heading clips across Text-to-Video slides');
+
+  const h1 = headingClips[0];
+  const h2 = headingClips[1];
+  const h2TextBefore = h2.textStyle!.text;
+  h1.textStyle!.fontFamily = 'Merriweather';
+  h1.textStyle!.color = '#1D4ED8';
+  h1.textStyle!.fontSize = 52;
+
+  assert.equal(countMatchingClipsForBulk(proj, h1, 'matching-role'), headingClips.length - 1);
+  const res = applyStyleToMatchingClips({
+    project: proj,
+    sourceClip: h1,
+    scope: 'matching-role',
+    categories: ['typography'],
+  });
+  assert.equal(res.updatedCount, headingClips.length - 1);
+  const h2After = res.nextProject.clips.find((c) => c.id === h2.id)!;
+  assert.equal(h2After.textStyle?.fontFamily, 'Merriweather');
+  assert.equal(h2After.textStyle?.color, '#1D4ED8');
+  assert.equal(h2After.textStyle?.fontSize, 52);
+  assert.equal(h2After.textStyle?.text, h2TextBefore);
+
+  // Sync scene paperTheme across all slides
+  const sceneSync = applySceneStyleToAllScenes({
+    project: proj,
+    fields: ['paperTheme'],
+    paperTheme: 'study-spread',
+  });
+  assert.equal(sceneSync.updatedScenes, proj.scenes.length);
+  assert.ok(sceneSync.nextProject.scenes.every((s) => s.paperTheme === 'study-spread'));
+});
+
+test('Authentic Indian English (en-IN) Female & Male voices, OS voice priority, INR/exam normalizer & existing voice compatibility', () => {
+  const enVoices = getVoicesForLanguage('en');
+  const enInFemales = enVoices.filter((v) => v.languageCode === 'en-IN' && v.gender === 'female');
+  const enInMales = enVoices.filter((v) => v.languageCode === 'en-IN' && v.gender === 'male');
+
+  assert.ok(enInFemales.length >= 3, `Expected >=3 Indian English female voices, got ${enInFemales.length}`);
+  assert.ok(enInMales.length >= 4, `Expected >=4 Indian English male voices, got ${enInMales.length}`);
+
+  // Distinct speaker IDs on shared VCTK and L2-ARCTIC ONNX models + backward compatibility with Kusal & US/UK voices
+  const priya = resolveVoiceModel('en_IN-vctk_p248-female');
+  const vikram = resolveVoiceModel('en_IN-vctk_p251-male');
+  const ananya = resolveVoiceModel('en_IN-l2arctic_svbi-female');
+  const arjun = resolveVoiceModel('en_IN-l2arctic_rrbi-male');
+  const kusal = resolveVoiceModel('en_US-kusal-medium');
+  const hfc = resolveVoiceModel('en_US-hfc_female-medium');
+  assert.equal(priya.modelKey, vikram.modelKey);
+  assert.equal(priya.speakerId, 87);
+  assert.equal(vikram.speakerId, 92);
+  assert.equal(ananya.modelKey, arjun.modelKey);
+  assert.equal(ananya.speakerId, 2);
+  assert.equal(arjun.speakerId, 19);
+  assert.equal(kusal.id, 'en_US-kusal-medium');
+  assert.equal(hfc.id, 'en_US-hfc_female-medium');
+
+  // OS SpeechSynthesis fallback prioritizes Natural/Online en-IN female & male without mixing genders
+  const winVoices = [
+    { name: 'Microsoft Heera - English (India)', lang: 'en-IN' },
+    { name: 'Microsoft Neerja Online (Natural) - English (India)', lang: 'en-IN' },
+    { name: 'Microsoft Ravi - English (India)', lang: 'en-IN' },
+    { name: 'Microsoft Prabhat Online (Natural) - English (India)', lang: 'en-IN' },
+  ];
+  assert.equal(
+    pickSystemSpeechVoice('en-IN', 'female', winVoices).voice?.name,
+    'Microsoft Neerja Online (Natural) - English (India)',
+  );
+  assert.equal(
+    pickSystemSpeechVoice('en-IN', 'male', winVoices).voice?.name,
+    'Microsoft Prabhat Online (Natural) - English (India)',
+  );
+
+  // Indian currency, comma-grouped numbers & exam terms normalize cleanly for eSpeak-ng
+  const normalized = normalizeTextForTts('Q.1 Cost is ₹1,50,000 or Rs. 2500 at 60 km/hr under Art. 21 for UPSC MCQ.', 'en');
+  assert.ok(normalized.includes('Question 1'), normalized);
+  assert.ok(normalized.includes('150000 rupees'), normalized);
+  assert.ok(normalized.includes('2500 rupees'), normalized);
+  assert.ok(normalized.includes('kilometres per hour'), normalized);
+  assert.ok(normalized.includes('Article 21'), normalized);
+  assert.ok(normalized.includes('U P S C') && normalized.includes('M C Q'), normalized);
+
+  // en-IN DSP profile adds consonant clarity presence without clipping
+  const profile = getMasteringProfileForVoice({ voiceId: priya.id, gender: 'female', langGroup: 'en' });
+  assert.ok(profile.presenceBoostDb >= 3.0);
 });

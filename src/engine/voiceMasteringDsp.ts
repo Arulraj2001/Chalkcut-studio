@@ -495,6 +495,19 @@ export function getMasteringProfileForVoice(params: {
     };
   }
 
+  if (langGroup === 'en' && (voiceId.includes('en_IN') || voiceId.includes('kusal'))) {
+    return {
+      gender,
+      langGroup,
+      // Give Indian-English voices crisp consonant presence for student intelligibility
+      presenceBoostDb: 3.1,
+      pitchShiftRatio: 1.0,
+      formantShiftRatio: 1.0,
+      malePitchCeilingHz: gender === 'male' ? 148 : undefined,
+      targetActiveRmsDb: -15.3,
+    };
+  }
+
   return {
     gender,
     langGroup,
