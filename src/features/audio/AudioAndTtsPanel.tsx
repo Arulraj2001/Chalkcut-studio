@@ -25,6 +25,7 @@ import {
 import { BUILT_IN_AUDIO_PRESETS, synthesizePresetAudio } from '../../engine/audioSynth';
 import { useActiveProject, useEditorStore } from '../../store/useEditorStore';
 import { framesToSeconds } from '../../engine/timelineMath';
+import type { TtsTimedSegment } from '../../types/project';
 
 export const AudioAndTtsPanel: React.FC = () => {
   const project = useActiveProject();
@@ -57,6 +58,7 @@ export const AudioAndTtsPanel: React.FC = () => {
     engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
     text: string;
     voiceId: string;
+    segments?: TtsTimedSegment[];
   } | null>(null);
 
   const generatedUrlRef = useRef<string | null>(null);
@@ -123,6 +125,7 @@ export const AudioAndTtsPanel: React.FC = () => {
         engine: result.engine,
         text: narrationText.trim(),
         voiceId: selectedVoiceId,
+        segments: result.segments,
       });
 
       if (result.warning) {
@@ -169,6 +172,7 @@ export const AudioAndTtsPanel: React.FC = () => {
             voiceId: generatedAudio.voiceId,
             engine: generatedAudio.engine,
             generatedAt: Date.now(),
+            segments: generatedAudio.segments,
           },
         },
         false,

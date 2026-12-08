@@ -10,6 +10,7 @@ import {
   type McqThemeId,
   type Project,
   type Scene,
+  type TtsTimedSegment,
 } from '../types/project';
 import { createId, recalculateSceneTimings, roundTime } from './timelineMath';
 import { MCQ_THEMES, type McqThemeSpec } from './mcqThemeRegistry';
@@ -975,6 +976,7 @@ export interface SynthesizedMcqSceneAudio {
   narrationBlob?: Blob;
   narrationDuration: number;
   narrationEngine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
+  narrationSegments?: TtsTimedSegment[];
   countdownBlob?: Blob;
   countdownDuration: number;
   transcript: string;
@@ -1042,28 +1044,45 @@ export async function synthesizeMcqSceneAudioBundle(params: {
       : null;
   if (extraRes?.warning && !firstWarning) firstWarning = extraRes.warning;
 
-  const segments: Array<{ blob?: Blob; silenceSec?: number }> = [
-    introRes ? { blob: introRes.blob } : { silenceSec: 0 },
-    qOptRes ? { blob: qOptRes.blob } : { silenceSec: 0 },
+  const segments: Array<{ blob?: Blob; silenceSec?: number; timed?: TtsTimedSegment[] }> = [
+    introRes ? { blob: introRes.blob, timed: introRes.segments } : { silenceSec: 0 },
+    qOptRes ? { blob: qOptRes.blob, timed: qOptRes.segments } : { silenceSec: 0 },
   ];
 
   if (timerSec > 0) {
     if (warnRes && warnRes.duration < timerSec - 1) {
       const preWarnSil = Math.max(0.5, timerSec - warnRes.duration - 1.2);
       const postWarnSil = Math.max(0.2, timerSec - preWarnSil - warnRes.duration);
-      segments.push({ silenceSec: preWarnSil }, { blob: warnRes.blob }, { silenceSec: postWarnSil });
+      segments.push(
+        { silenceSec: preWarnSil },
+        { blob: warnRes.blob, timed: warnRes.segments },
+        { silenceSec: postWarnSil },
+      );
     } else {
       segments.push({ silenceSec: timerSec });
     }
   }
 
   segments.push(
-    revealRes ? { blob: revealRes.blob } : { silenceSec: 0 },
-    explainRes ? { blob: explainRes.blob } : { silenceSec: 0 },
-    extraRes ? { blob: extraRes.blob } : { silenceSec: 0 },
+    revealRes ? { blob: revealRes.blob, timed: revealRes.segments } : { silenceSec: 0 },
+    explainRes ? { blob: explainRes.blob, timed: explainRes.segments } : { silenceSec: 0 },
+    extraRes ? { blob: extraRes.blob, timed: extraRes.segments } : { silenceSec: 0 },
   );
 
   const merged = await concatenateWavSegments(segments);
+  const narrationSegments: TtsTimedSegment[] = [];
+  segments.forEach((seg, segIdx) => {
+    if (!seg.timed || seg.timed.length === 0) return;
+    const baseOffset = merged.offsetsSec[segIdx] ?? 0;
+    for (const sub of seg.timed) {
+      narrationSegments.push({
+        text: sub.text,
+        startOffsetSec: Number((baseOffset + sub.startOffsetSec).toFixed(3)),
+        endOffsetSec: Number((baseOffset + sub.endOffsetSec).toFixed(3)),
+      });
+    }
+  });
+
   const introDur = introRes?.duration ?? 0;
   const qOptDur = qOptRes?.duration ?? (item.stages.questionAndOptions ? 2.0 : 0);
   const revealDur = revealRes?.duration ?? (item.stages.answerReveal ? 1.5 : 0);
@@ -1095,6 +1114,7 @@ export async function synthesizeMcqSceneAudioBundle(params: {
     narrationBlob: merged.blob,
     narrationDuration: merged.duration,
     narrationEngine: engineUsed,
+    narrationSegments,
     countdownBlob,
     countdownDuration,
     transcript: scripts.combinedTranscript,

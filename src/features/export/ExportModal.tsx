@@ -1,15 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Film,
   Layers,
   Loader2,
   ShieldCheck,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
 import type { Project } from '../../types/project';
 import {
@@ -20,11 +22,14 @@ import {
   renderProjectInBrowser,
   type ExportCapabilities,
   type ExportContainer,
+  type ExportEnginePreference,
   type ExportProgressState,
   type ExportResolution,
 } from '../../engine/exportEngine';
 import { formatDurationShort, getProjectDuration, secondsToFrames } from '../../engine/timelineMath';
 import { buildTimedCaptionsForProject, exportCaptionsToSrt } from '../../engine/captionEngine';
+import { planFastRenderSlices } from '../../engine/fastCanvasExporter';
+import { checkProjectSlideQuality } from '../../engine/slideQualityChecker';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface ExportModalProps {
@@ -37,13 +42,26 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
   const assets = useEditorStore((s) => s.assets);
   const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
   const exportProjectBackup = useEditorStore((s) => s.exportProjectBackup);
+  const setActiveSceneId = useEditorStore((s) => s.setActiveSceneId);
   const pushToast = useEditorStore((s) => s.pushToast);
+
+  const qualityReport = useMemo(
+    () => (open ? checkProjectSlideQuality(project, assetUrlMap) : null),
+    [open, project, assetUrlMap],
+  );
 
   const [resolution, setResolution] = useState<ExportResolution>(
     project.settings.defaultExportResolution || '1080p',
   );
   const [container, setContainer] = useState<ExportContainer>('mp4');
   const [fps, setFps] = useState<number>(project.settings.fps || 30);
+  const [enginePreference, setEnginePreference] = useState<ExportEnginePreference>('turbo-webcodecs');
+
+  const fastPlanSummary = useMemo(() => {
+    if (!open) return null;
+    const cues = project.settings.captions?.enabled ? buildTimedCaptionsForProject(project) : [];
+    return planFastRenderSlices(project, cues, fps);
+  }, [open, project, fps]);
   const [capabilities, setCapabilities] = useState<ExportCapabilities | null>(null);
   const [checkingCaps, setCheckingCaps] = useState(false);
 
@@ -173,6 +191,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
           resolution,
           fps,
           container,
+          enginePreference,
           maxChapterSeconds: 600,
           signal: controller.signal,
           onChapterProgress: ({ chapterIndex, chapterCount, chapterLabel, state }) => {
@@ -201,6 +220,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
           resolution,
           fps,
           container,
+          enginePreference,
           signal: controller.signal,
           onProgress: setProgress,
         });
@@ -275,8 +295,98 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {/* Pre-Export Slide Quality Validator */}
+          {qualityReport && (
+            <div
+              data-testid="export-quality-report"
+              className={`rounded-xl border p-3.5 text-xs ${
+                qualityReport.issues.length === 0
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                  : qualityReport.errorCount > 0
+                    ? 'border-red-200 bg-red-50/80 text-red-950'
+                    : 'border-amber-200 bg-amber-50/80 text-amber-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  {qualityReport.issues.length === 0 ? (
+                    <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <AlertTriangle
+                      className={`h-4 w-4 ${qualityReport.errorCount > 0 ? 'text-red-600' : 'text-amber-600'}`}
+                    />
+                  )}
+                  <span>
+                    {qualityReport.issues.length === 0
+                      ? `Pre-Export Quality Check: All ${qualityReport.totalScenes} slides look clean & synced.`
+                      : `Pre-Export Quality Check: ${qualityReport.errorCount} error(s), ${qualityReport.warningCount} warning(s)`}
+                  </span>
+                </div>
+                {qualityReport.issues.length > 0 && (
+                  <span className="text-[11px] font-medium opacity-80">
+                    Click a slide link below to fix manually before exporting
+                  </span>
+                )}
+              </div>
+
+              {qualityReport.issues.length > 0 && (
+                <ul className="mt-2.5 max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                  {qualityReport.issues.map((issue) => (
+                    <li
+                      key={issue.id}
+                      className="flex items-start justify-between gap-2 rounded-lg bg-white/85 px-2.5 py-1.5 text-[11px] shadow-2xs"
+                    >
+                      <div>
+                        <span
+                          className={`mr-1.5 font-bold uppercase text-[10px] ${
+                            issue.severity === 'error' ? 'text-red-700' : 'text-amber-700'
+                          }`}
+                        >
+                          [{issue.severity}]
+                        </span>
+                        <span className="font-semibold text-slate-900">
+                          Slide {issue.sceneIndex + 1} ({issue.sceneTitle}):
+                        </span>{' '}
+                        <span className="text-slate-700">{issue.message}</span>
+                        <p className="text-[10px] text-slate-500">{issue.suggestion}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isRendering}
+                        onClick={() => {
+                          setActiveSceneId(issue.sceneId);
+                          onClose();
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40"
+                      >
+                        <span>Fix Slide {issue.sceneIndex + 1}</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {/* Export Options */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label htmlFor="export-engine" className="block text-xs font-semibold text-slate-700">
+                Render Speed Mode
+              </label>
+              <select
+                id="export-engine"
+                disabled={isRendering}
+                value={enginePreference}
+                onChange={(e) => setEnginePreference(e.target.value as ExportEnginePreference)}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium"
+              >
+                <option value="turbo-webcodecs">Turbo GPU (5–20x Faster)</option>
+                <option value="remotion-dom">Exact DOM (Remotion)</option>
+              </select>
+            </div>
+
             <div>
               <label htmlFor="export-resolution" className="block text-xs font-semibold text-slate-700">
                 Resolution
@@ -328,6 +438,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
               </select>
             </div>
           </div>
+
+          {enginePreference === 'turbo-webcodecs' && fastPlanSummary && (
+            <div
+              data-testid="turbo-export-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/75 px-3.5 py-2.5 text-xs text-indigo-950"
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                <Zap className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span>
+                  Smart Frame Deduplication Active: {fastPlanSummary.uniqueDraws.toLocaleString()} painted frames vs{' '}
+                  {fastPlanSummary.totalTicks.toLocaleString()} raw frames ({fastPlanSummary.compressionRatio}x speedup)
+                </span>
+              </div>
+              <span className="text-[11px] font-medium text-indigo-700">
+                Uses GPU hardware encoding + static plateau compression
+              </span>
+            </div>
+          )}
 
           {/* Chaptered & Long-Video (1-4+ hr) Options */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 text-xs">

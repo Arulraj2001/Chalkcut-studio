@@ -114,14 +114,17 @@ async function main() {
   const framesPerChunk = Math.max(fps * 30, Math.round(chunkSeconds * fps));
   const chunkFiles = [];
 
+  const cpuConcurrency = Math.max(2, Math.min(8, os.cpus().length || 4));
   for (let startFrame = 0, idx = 0; startFrame < totalFrames; startFrame += framesPerChunk, idx++) {
     const endFrame = Math.min(totalFrames - 1, startFrame + framesPerChunk - 1);
     const chunkPath = path.join(tmpDir, `chunk_${String(idx).padStart(4, '0')}.mp4`);
-    console.log(`Rendering chunk ${idx + 1} (frames ${startFrame}..${endFrame} of ${totalFrames})...`);
+    console.log(`Rendering chunk ${idx + 1} (frames ${startFrame}..${endFrame} of ${totalFrames}) [concurrency=${cpuConcurrency}]...`);
     await renderMedia({
       composition,
       serveUrl,
       codec: 'h264',
+      x264Preset: 'veryfast',
+      concurrency: cpuConcurrency,
       outputLocation: chunkPath,
       frameRange: [startFrame, endFrame],
       inputProps: { project, assetUrlMap },
@@ -142,9 +145,13 @@ async function main() {
       chunkFiles.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'),
     );
     console.log(`Stitching ${chunkFiles.length} chunks losslessly with FFmpeg...`);
-    execFileSync('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', finalOut], {
-      stdio: 'inherit',
-    });
+    execFileSync(
+      'ffmpeg',
+      ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', '-movflags', '+faststart', finalOut],
+      {
+        stdio: 'inherit',
+      },
+    );
   }
 
   server.close();

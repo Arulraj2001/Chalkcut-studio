@@ -7,14 +7,11 @@ import {
 import type { Project } from '../types/project';
 import {
   evaluateAudioVolumeAtTime,
-  evaluateClipAtTime,
-  evaluateCountdownState,
-  evaluateSceneTransition,
   getProjectDuration,
-  getSceneAtTime,
   secondsToFrames,
 } from './timelineMath';
-import { buildTimedCaptionsForProject, getActiveCaptionAtTime } from './captionEngine';
+import { buildTimedCaptionsForProject } from './captionEngine';
+import { drawProjectFrameToCanvas, exportViaFastWebCodecs } from './fastCanvasExporter';
 import {
   EducationalVideoComposition,
   type EducationalCompositionProps,
@@ -22,6 +19,7 @@ import {
 
 export type ExportResolution = '1080p' | '720p';
 export type ExportContainer = 'mp4' | 'webm';
+export type ExportEnginePreference = 'turbo-webcodecs' | 'remotion-dom';
 
 export interface ExportCapabilities {
   mp4: CanRenderMediaOnWebResult;
@@ -36,7 +34,7 @@ export interface ExportProgressState {
   encodedFrames: number;
   totalFrames: number;
   estimatedMsRemaining: number | null;
-  engineUsed: 'remotion-web-renderer' | 'canvas-mediarecorder-fallback';
+  engineUsed: 'fast-webcodecs' | 'remotion-web-renderer' | 'canvas-mediarecorder-fallback';
   message: string;
 }
 
@@ -136,6 +134,7 @@ export async function renderProjectChaptersInBrowser(params: {
   resolution: ExportResolution;
   fps: number;
   container: ExportContainer;
+  enginePreference?: ExportEnginePreference;
   maxChapterSeconds?: number;
   signal: AbortSignal;
   onChapterProgress: (info: {
@@ -162,6 +161,7 @@ export async function renderProjectChaptersInBrowser(params: {
     resolution,
     fps,
     container,
+    enginePreference = 'turbo-webcodecs',
     maxChapterSeconds = 600,
     signal,
     onChapterProgress,
@@ -187,6 +187,7 @@ export async function renderProjectChaptersInBrowser(params: {
       resolution,
       fps,
       container,
+      enginePreference,
       signal,
       onProgress: (state) =>
         onChapterProgress({
@@ -279,19 +280,72 @@ export async function renderProjectInBrowser(params: {
   resolution: ExportResolution;
   fps: number;
   container: ExportContainer;
+  enginePreference?: ExportEnginePreference;
   signal: AbortSignal;
   onProgress: (state: ExportProgressState) => void;
 }): Promise<{
   blob: Blob;
   mimeType: string;
   extension: string;
-  engineUsed: 'remotion-web-renderer' | 'canvas-mediarecorder-fallback';
+  engineUsed: 'fast-webcodecs' | 'remotion-web-renderer' | 'canvas-mediarecorder-fallback';
   fallbackReason?: string;
 }> {
-  const { project, assetUrlMap, resolution, fps, container, signal, onProgress } = params;
+  const {
+    project,
+    assetUrlMap,
+    resolution,
+    fps,
+    container,
+    enginePreference = 'turbo-webcodecs',
+    signal,
+    onProgress,
+  } = params;
   const durationSeconds = getProjectDuration(project);
   const durationInFrames = Math.max(1, secondsToFrames(durationSeconds, fps));
   const { width, height } = computeExportDimensions(project, resolution);
+
+  // Fast Path: Static-deduplicated GPU WebCodecs Exporter (5x-20x faster for lectures/MCQs)
+  let turboFailureReason: string | undefined;
+  if (enginePreference === 'turbo-webcodecs') {
+    try {
+      const turboRes = await exportViaFastWebCodecs({
+        project,
+        assetUrlMap,
+        width,
+        height,
+        fps,
+        container,
+        resolution,
+        signal,
+        onProgress: (info) =>
+          onProgress({
+            ...info,
+            engineUsed: 'fast-webcodecs',
+          }),
+      });
+      onProgress({
+        phase: 'done',
+        progress: 1,
+        encodedFrames: turboRes.plan.totalTicks,
+        totalFrames: turboRes.plan.totalTicks,
+        estimatedMsRemaining: 0,
+        engineUsed: 'fast-webcodecs',
+        message: `Rendered locally (${turboRes.plan.compressionRatio}x frame compression: ${turboRes.plan.uniqueDraws.toLocaleString()} draws for ${turboRes.plan.totalTicks.toLocaleString()} frames).`,
+      });
+      return {
+        blob: turboRes.blob,
+        mimeType: turboRes.mimeType,
+        extension: turboRes.extension,
+        engineUsed: 'fast-webcodecs',
+      };
+    } catch (err) {
+      if (signal.aborted) {
+        throw new Error('Export cancelled by user.');
+      }
+      turboFailureReason = err instanceof Error ? err.message : 'Turbo WebCodecs renderer failed.';
+      console.warn('Turbo WebCodecs fallback to Remotion Web Renderer:', err);
+    }
+  }
 
   // Scale project coordinates cleanly if exporting at 720p vs 1080p
   const scaleRatio = width / project.settings.width;
@@ -313,7 +367,7 @@ export async function renderProjectInBrowser(params: {
     container,
   });
 
-  let fallbackReason: string | undefined;
+  let fallbackReason: string | undefined = turboFailureReason;
 
   if (cap.canRender) {
     try {
@@ -347,7 +401,8 @@ export async function renderProjectInBrowser(params: {
         container,
         scale: scaleRatio,
         videoBitrate: resolution === '1080p' ? 'high' : 'medium',
-        pageResponsiveness: 'medium',
+        hardwareAcceleration: 'no-preference',
+        pageResponsiveness: 'low',
         licenseKey: 'free-license',
         signal,
         onProgress: ({ encodedFrames, progress, renderEstimatedTime }) => {
@@ -413,8 +468,6 @@ export async function renderProjectInBrowser(params: {
   });
 }
 
-const FALLBACK_TRACK_Z_ORDER: Record<string, number> = { V1: 10, V2: 20, V3: 30, V4: 40 };
-
 async function buildFallbackMixedAudioBuffer(
   project: Project,
   assetUrlMap: Record<string, string>,
@@ -474,36 +527,6 @@ async function buildFallbackMixedAudioBuffer(
 
   if (scheduled === 0) return null;
   return await offline.startRendering();
-}
-
-function drawWrappedText(
-  ctx: CanvasRenderingContext2D,
-  txt: string,
-  x: number,
-  centerY: number,
-  maxWidth: number,
-  lineHeight: number,
-) {
-  const rawLines = txt.split('\n');
-  const wrapped: string[] = [];
-  for (const rawLine of rawLines) {
-    const words = rawLine.split(/\s+/);
-    let current = '';
-    for (const w of words) {
-      const test = current ? `${current} ${w}` : w;
-      if (ctx.measureText(test).width > maxWidth && current) {
-        wrapped.push(current);
-        current = w;
-      } else {
-        current = test;
-      }
-    }
-    wrapped.push(current);
-  }
-  const startY = centerY - ((wrapped.length - 1) * lineHeight) / 2;
-  wrapped.forEach((line, idx) => {
-    ctx.fillText(line, x, startY + idx * lineHeight);
-  });
 }
 
 async function renderViaCanvasFallback(params: {
@@ -621,9 +644,7 @@ async function renderViaCanvasFallback(params: {
   });
 
   recorder.start(250);
-  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
-  const sx = width / project.settings.width;
-  const sy = height / project.settings.height;
+  const backdropCache = new Map<string, HTMLCanvasElement>();
   const capSettings = project.settings.captions;
   const captionCues = capSettings?.enabled ? buildTimedCaptionsForProject(project) : [];
   const startWall = performance.now();
@@ -635,389 +656,27 @@ async function renderViaCanvasFallback(params: {
       throw new Error('Export cancelled by user.');
     }
     const t = f / fps;
-    const scene = getSceneAtTime(project.scenes, t);
-    const transition = scene
-      ? evaluateSceneTransition(scene.transitionIn, Math.max(0, t - scene.startTime))
-      : {
-          opacity: 1,
-          translateXPercent: 0,
-          scale: 1,
-          blackOverlayOpacity: 0,
-          outgoingTranslateXPercent: 0,
-          outgoingOpacity: 0,
-        };
-
-    ctx.save();
-    const theme = scene?.paperTheme ?? 'clean';
-    const bgHex =
-      scene?.backgroundColor && scene.backgroundColor !== '#FFFFFF'
-        ? scene.backgroundColor
-        : theme !== 'clean'
-          ? '#FAF6EB'
-          : project.settings.backgroundColor || '#ffffff';
-    ctx.fillStyle = bgHex;
-    ctx.fillRect(0, 0, width, height);
-
-    if (theme !== 'clean') {
-      const isSpiral = theme === 'spiral-lined' || theme === 'spiral-dotgrid';
-      if (theme === 'spiral-dotgrid') {
-        ctx.fillStyle = '#C7C0B0';
-        const step = Math.max(18, Math.round(34 * sx));
-        for (let gx = step / 2; gx < width; gx += step) {
-          for (let gy = step / 2; gy < height; gy += step) {
-            ctx.beginPath();
-            ctx.arc(gx, gy, Math.max(1, 1.5 * sx), 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      } else {
-        ctx.strokeStyle = 'rgba(203, 213, 225, 0.65)';
-        ctx.lineWidth = Math.max(1, 1.4 * sy);
-        const lineStep = Math.max(24, Math.round(48 * sy));
-        for (let gy = lineStep; gy < height; gy += lineStep) {
-          ctx.beginPath();
-          ctx.moveTo(0, gy);
-          ctx.lineTo(width, gy);
-          ctx.stroke();
-        }
-      }
-      if (isSpiral) {
-        const marginX = Math.round(width * 0.145);
-        ctx.strokeStyle = 'rgba(220, 38, 38, 0.75)';
-        ctx.lineWidth = Math.max(1.5, width * 0.0018);
-        ctx.beginPath();
-        ctx.moveTo(marginX, 0);
-        ctx.lineTo(marginX, height);
-        ctx.stroke();
+    for (const clip of project.clips) {
+      if (clip.type !== 'video' || t < clip.startTime || t >= clip.startTime + clip.duration) continue;
+      const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
+      const vid = src ? loadedVideos.get(src) : undefined;
+      if (vid && vid.readyState >= 2) {
+        const targetVidTime = Math.max(0, t - clip.startTime + clip.trimStart);
+        if (Math.abs(vid.currentTime - targetVidTime) > 0.08) vid.currentTime = targetVidTime;
       }
     }
-
-    ctx.globalAlpha = transition.opacity;
-    if (transition.translateXPercent !== 0 || transition.scale !== 1) {
-      ctx.translate(width / 2 + (transition.translateXPercent / 100) * width, height / 2);
-      ctx.scale(transition.scale, transition.scale);
-      ctx.translate(-width / 2, -height / 2);
-    }
-
-    const activeClips = project.clips
-      .filter((c) => {
-        if (c.type === 'audio') return false;
-        if (trackMap.get(c.trackId)?.hidden) return false;
-        return t >= c.startTime && t < c.startTime + c.duration;
-      })
-      .sort((a, b) => (FALLBACK_TRACK_Z_ORDER[a.trackId] ?? 15) - (FALLBACK_TRACK_Z_ORDER[b.trackId] ?? 15));
-
-    for (const clip of activeClips) {
-      const ev = evaluateClipAtTime(clip, t);
-      ctx.save();
-      ctx.globalAlpha = ev.opacity * transition.opacity;
-      ctx.translate(ev.x * sx, ev.y * sy);
-      ctx.rotate((ev.rotation * Math.PI) / 180);
-      ctx.scale(ev.scale, ev.scale);
-
-      const bw = ev.width * sx;
-      const bh = ev.height * sy;
-      const { crop } = clip.transform;
-      if (crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0) {
-        ctx.beginPath();
-        ctx.rect(
-          -bw / 2 + (bw * crop.left) / 100,
-          -bh / 2 + (bh * crop.top) / 100,
-          bw * (1 - (crop.left + crop.right) / 100),
-          bh * (1 - (crop.top + crop.bottom) / 100),
-        );
-        ctx.clip();
-      }
-
-      if ((clip.type === 'shape' || clip.type === 'overlay') && clip.shapeStyle) {
-        const sk = clip.shapeStyle;
-        if (sk.kind === 'circle' || sk.kind === 'sketch-circle') {
-          ctx.beginPath();
-          ctx.ellipse(0, 0, bw / 2, bh / 2, 0, 0, Math.PI * 2);
-          if (sk.fill && sk.fill !== 'transparent') {
-            ctx.fillStyle = sk.fill;
-            ctx.fill();
-          }
-          if (sk.strokeWidth > 0 || sk.kind === 'sketch-circle') {
-            ctx.strokeStyle = sk.stroke || '#DC2626';
-            ctx.lineWidth = Math.max(2, (sk.strokeWidth || 4) * sx);
-            ctx.stroke();
-          }
-        } else if (sk.kind === 'highlighter') {
-          ctx.globalAlpha *= 0.7;
-          ctx.fillStyle = sk.fill || '#FEF08A';
-          ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
-        } else if (sk.kind === 'sketch-arrow' || sk.kind === 'arrow') {
-          ctx.strokeStyle = sk.stroke || sk.fill || '#DC2626';
-          ctx.lineWidth = Math.max(2, (sk.strokeWidth || 4) * sx);
-          ctx.beginPath();
-          ctx.moveTo(-bw * 0.4, 0);
-          ctx.lineTo(bw * 0.35, 0);
-          ctx.lineTo(bw * 0.2, -bh * 0.22);
-          ctx.moveTo(bw * 0.35, 0);
-          ctx.lineTo(bw * 0.2, bh * 0.22);
-          ctx.stroke();
-        } else if (sk.kind === 'countdown-ring') {
-          const ts = evaluateCountdownState(clip, t);
-          const rad = Math.max(12, Math.min(bw, bh) * 0.39);
-          const col = ts.isFinished
-            ? '#16A34A'
-            : ts.isWarning
-              ? '#DC2626'
-              : sk.sketchMeta?.accentColor || sk.stroke || '#2563EB';
-          ctx.beginPath();
-          ctx.arc(0, 0, rad, 0, Math.PI * 2);
-          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : '#FFFFFF';
-          ctx.fill();
-          ctx.strokeStyle = '#E2E8F0';
-          ctx.lineWidth = Math.max(4, Math.min(bw, bh) * 0.085);
-          ctx.stroke();
-
-          if (ts.remainingFraction > 0.005) {
-            ctx.beginPath();
-            ctx.arc(0, 0, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ts.remainingFraction);
-            ctx.strokeStyle = col;
-            ctx.lineWidth = Math.max(4, Math.min(bw, bh) * 0.095);
-            ctx.lineCap = 'round';
-            ctx.stroke();
-          }
-
-          ctx.fillStyle = col;
-          ctx.font = `800 ${Math.max(14, Math.round(Math.min(bw, bh) * (ts.isFinished ? 0.16 : 0.31)))}px sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(ts.isFinished ? sk.sketchMeta?.timerCompleteLabel || 'TIME UP' : `${ts.remainingSec}s`, 0, 0);
-        } else if (sk.kind === 'countdown-bar') {
-          const ts = evaluateCountdownState(clip, t);
-          const col = ts.isFinished
-            ? '#16A34A'
-            : ts.isWarning
-              ? '#DC2626'
-              : sk.sketchMeta?.accentColor || sk.stroke || '#2563EB';
-          ctx.beginPath();
-          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh / 2);
-          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : '#E2E8F0';
-          ctx.fill();
-          const fillW = Math.max(0, (bw - 8) * ts.remainingFraction);
-          if (fillW > 2) {
-            ctx.beginPath();
-            ctx.roundRect(-bw / 2 + 4, -bh / 2 + 4, fillW, Math.max(4, bh - 8), bh / 2);
-            ctx.fillStyle = col;
-            ctx.fill();
-          }
-          ctx.fillStyle = ts.remainingFraction > 0.85 ? '#FFFFFF' : '#0F172A';
-          ctx.font = `800 ${Math.max(12, Math.round(bh * 0.48))}px monospace`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(ts.isFinished ? sk.sketchMeta?.timerCompleteLabel || 'ANSWER!' : `${ts.remainingSec}s`, bw / 2 - 14 * sx, 0);
-        } else if (sk.kind === 'mcq-option-card') {
-          const optState = sk.sketchMeta?.optionState ?? 'neutral';
-          const letter = sk.sketchMeta?.optionLetter ?? 'A';
-          const cardBg =
-            optState === 'correct'
-              ? '#DCFCE7'
-              : optState === 'incorrect'
-                ? '#FEE2E2'
-                : optState === 'dimmed'
-                  ? '#F8FAFC'
-                  : sk.fill && sk.fill !== 'transparent'
-                    ? sk.fill
-                    : '#FFFFFF';
-          const borderCol =
-            optState === 'correct'
-              ? '#16A34A'
-              : optState === 'incorrect'
-                ? '#EF4444'
-                : sk.stroke || '#CBD5E1';
-          if (optState === 'dimmed') ctx.globalAlpha *= 0.56;
-          ctx.beginPath();
-          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, (sk.borderRadius || 16) * sx);
-          ctx.fillStyle = cardBg;
-          ctx.fill();
-          ctx.strokeStyle = borderCol;
-          ctx.lineWidth = Math.max(2, (optState === 'correct' ? 4 : sk.strokeWidth || 2) * sx);
-          ctx.stroke();
-
-          const pillSize = Math.max(28, Math.round(bh * 0.58));
-          ctx.beginPath();
-          ctx.roundRect(-bw / 2 + 12 * sx, -pillSize / 2, pillSize * 1.15, pillSize, 10 * sx);
-          ctx.fillStyle = optState === 'correct' ? '#16A34A' : optState === 'incorrect' ? '#DC2626' : (sk.sketchMeta?.accentColor || '#1D4ED8');
-          ctx.fill();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = `800 ${Math.max(12, Math.round(bh * 0.34))}px sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(optState === 'correct' ? `${letter} ✓` : letter, -bw / 2 + 12 * sx + (pillSize * 1.15) / 2, 0);
-        } else if (sk.kind === 'scoreboard-card') {
-          const score = sk.sketchMeta?.scoreSummary;
-          ctx.beginPath();
-          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, (sk.borderRadius || 18) * sx);
-          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : '#0F172A';
-          ctx.fill();
-          ctx.strokeStyle = sk.sketchMeta?.accentColor || sk.stroke || '#FACC15';
-          ctx.lineWidth = Math.max(2, 3 * sx);
-          ctx.stroke();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = `700 ${Math.max(12, Math.round(bh * 0.30))}px sans-serif`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(
-            score?.questionIndex
-              ? `Q${score.questionIndex}/${score.totalQuestions}`
-              : `${score?.totalQuestions ?? 0} ${score?.totalQuestions === 1 ? 'Question' : 'Questions'}`,
-            -bw / 2 + 16 * sx,
-            0,
-          );
-          ctx.fillStyle = '#FACC15';
-          ctx.textAlign = 'right';
-          ctx.fillText(`+${score?.pointsPerCorrect ?? 1} / ${score?.negativeMark ? `-${score.negativeMark}` : 'No Neg'} · Max ${score?.maxScore ?? 0}`, bw / 2 - 16 * sx, 0);
-        } else if (sk.kind === 'badge-pill' || sk.kind === 'keycap' || sk.kind === 'cta-pill') {
-          const rx = sk.kind === 'badge-pill' ? Math.min(bw, bh) / 2 : sk.kind === 'cta-pill' ? Math.min(24 * sx, bh * 0.38) : 10 * sx;
-          ctx.beginPath();
-          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, rx);
-          const defaultBg =
-            sk.kind === 'keycap' ? '#FFFFFF' : sk.kind === 'cta-pill' ? '#DC2626' : '#DBEAFE';
-          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : defaultBg;
-          ctx.fill();
-          ctx.strokeStyle = sk.stroke || '#1E3A8A';
-          ctx.lineWidth = Math.max(2, (sk.strokeWidth || 2.5) * sx);
-          ctx.stroke();
-          if (sk.sketchMeta?.badgeText) {
-            ctx.fillStyle =
-              sk.kind === 'keycap'
-                ? '#0F172A'
-                : sk.sketchMeta?.accentColor
-                  ? sk.sketchMeta.accentColor
-                  : sk.kind === 'cta-pill' && (sk.fill || '').toUpperCase() === '#DC2626'
-                    ? '#FFFFFF'
-                    : (sk.stroke || '#1E3A8A');
-            ctx.font = `800 ${Math.max(12, Math.round(bh * (sk.kind === 'cta-pill' ? 0.34 : 0.42)))}px sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(sk.sketchMeta.badgeText, 0, 0, bw * 0.9);
-          }
-        } else if (sk.kind === 'timeline-axis') {
-          const accent = sk.sketchMeta?.accentColor || sk.stroke || '#9A3412';
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = Math.max(3, 5 * sx);
-          ctx.beginPath();
-          ctx.moveTo(-bw * 0.46, 0);
-          ctx.lineTo(bw * 0.46, 0);
-          ctx.stroke();
-          const evs = sk.sketchMeta?.timelineEvents ?? [];
-          evs.forEach((ev, idx) => {
-            const x = evs.length === 1 ? 0 : -bw * 0.36 + (bw * 0.72 * idx) / (evs.length - 1);
-            ctx.fillStyle = '#FFFFFF';
-            ctx.beginPath();
-            ctx.arc(x, 0, Math.max(6, 10 * sx), 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-            ctx.fillStyle = accent;
-            ctx.font = `700 ${Math.max(11, Math.round(16 * sy))}px sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.fillText(ev.year, x, idx % 2 === 0 ? 22 * sy : -16 * sy, 100 * sx);
-          });
-        } else {
-          if (sk.fill && sk.fill !== 'transparent') {
-            ctx.fillStyle = sk.fill;
-            ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
-          }
-          if (
-            sk.strokeWidth > 0 ||
-            sk.kind === 'sketch-box' ||
-            sk.kind === 'sketch-table' ||
-            sk.kind === 'stamp' ||
-            sk.kind === 'concept-card' ||
-            sk.kind === 'formula-card' ||
-            sk.kind === 'callout-banner' ||
-            sk.kind === 'before-after-card'
-          ) {
-            ctx.strokeStyle = sk.sketchMeta?.accentColor || sk.stroke || '#0F172A';
-            ctx.lineWidth = Math.max(2, (sk.strokeWidth || 3) * sx);
-            ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
-          }
-          if (sk.kind === 'stamp') {
-            ctx.fillStyle = sk.stroke || '#15803D';
-            ctx.font = `800 ${Math.max(14, Math.round(bh * 0.4))}px sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(sk.sketchMeta?.stampText ?? 'KEY FACT!', 0, 0, bw * 0.9);
-          }
-        }
-      } else if (clip.type === 'image') {
-        const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
-        const img = src ? loadedImages.get(src) : undefined;
-        if (img) {
-          ctx.drawImage(img, -bw / 2, -bh / 2, bw, bh);
-        }
-      } else if (clip.type === 'video') {
-        const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;
-        const vid = src ? loadedVideos.get(src) : undefined;
-        if (vid && vid.readyState >= 2) {
-          const targetVidTime = Math.max(0, t - clip.startTime + clip.trimStart);
-          if (Math.abs(vid.currentTime - targetVidTime) > 0.08) {
-            vid.currentTime = targetVidTime;
-          }
-          ctx.drawImage(vid, -bw / 2, -bh / 2, bw, bh);
-        }
-      } else if (clip.type === 'text' && clip.textStyle) {
-        const ts = clip.textStyle;
-        if (ts.backgroundColor !== 'transparent') {
-          ctx.fillStyle = ts.backgroundColor;
-          ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
-        }
-        ctx.fillStyle = ts.color;
-        ctx.font = `${ts.fontWeight} ${Math.round(ts.fontSize * sy)}px ${ts.fontFamily}`;
-        ctx.textAlign = ts.textAlign;
-        ctx.textBaseline = 'middle';
-        let txt = ts.text;
-        if (typeof ev.visibleTextChars === 'number') txt = txt.slice(0, ev.visibleTextChars);
-        if (typeof ev.visibleWordCount === 'number') txt = txt.split(/\s+/).slice(0, ev.visibleWordCount).join(' ');
-        const lh = ts.fontSize * sy * ts.lineHeight;
-        const tx = ts.textAlign === 'left' ? -bw / 2 : ts.textAlign === 'right' ? bw / 2 : 0;
-        drawWrappedText(ctx, txt, tx, 0, bw, lh);
-      }
-      ctx.restore();
-    }
-
-    if (transition.blackOverlayOpacity > 0.01) {
-      ctx.fillStyle = `rgba(0,0,0,${transition.blackOverlayOpacity})`;
-      ctx.fillRect(0, 0, width, height);
-    }
-    ctx.restore();
-
-    if (capSettings?.enabled && captionCues.length > 0) {
-      const cap = getActiveCaptionAtTime(captionCues, t);
-      if (cap) {
-        const sizeScale = capSettings.fontSize === 'sm' ? 0.85 : capSettings.fontSize === 'lg' ? 1.2 : 1;
-        const capFs = Math.max(16, Math.round(Math.min(width, height) * 0.03 * sizeScale));
-        const isHighlight = capSettings.style === 'highlight';
-        const isBar = capSettings.style === 'subtitle-bar';
-        const isTop = capSettings.position === 'top';
-        ctx.save();
-        ctx.font = `${isHighlight ? 700 : 600} ${capFs}px "Noto Sans Tamil", "Noto Sans Devanagari", "DM Sans", sans-serif`;
-        const maxBoxW = isBar ? width : width * 0.82;
-        const metrics = ctx.measureText(cap.text);
-        const boxW = isBar ? width : Math.min(maxBoxW, Math.max(width * 0.25, metrics.width + 44 * sx));
-        const boxH = capFs * 1.8;
-        const boxX = width / 2 - boxW / 2;
-        const boxY = isTop ? (isBar ? 0 : height * 0.035) : (isBar ? height - boxH : height * 0.962 - boxH);
-        ctx.fillStyle = isHighlight ? '#FEF08A' : 'rgba(15, 23, 42, 0.85)';
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, isBar ? 0 : 12 * sx);
-        ctx.fill();
-        if (isHighlight) {
-          ctx.strokeStyle = '#CA8A04';
-          ctx.lineWidth = Math.max(1.5, 2 * sx);
-          ctx.stroke();
-        }
-        ctx.fillStyle = isHighlight ? '#0F172A' : '#FFFFFF';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(cap.text, width / 2, boxY + boxH / 2, boxW - 28 * sx);
-        ctx.restore();
-      }
-    }
+    drawProjectFrameToCanvas({
+      ctx,
+      project,
+      t,
+      width,
+      height,
+      captionCues,
+      loadedImages,
+      loadedVideos,
+      assetUrlMap,
+      backdropCache,
+    });
 
     if (f % 3 === 0 || f === durationInFrames - 1) {
       const elapsed = performance.now() - startWall;

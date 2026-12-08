@@ -206,6 +206,8 @@ function extractHighlightTerm(title: string, bullets: string[]): string | undefi
 function buildTeacherNarration(params: {
   title: string;
   bullets: string[];
+  highlightTerm?: string;
+  intent?: SlideIntent;
   keyTakeaway?: string;
   warningNote?: string;
   quizQuestion?: string;
@@ -222,6 +224,8 @@ function buildTeacherNarration(params: {
   const {
     title,
     bullets,
+    highlightTerm,
+    intent,
     keyTakeaway,
     warningNote,
     quizQuestion,
@@ -276,41 +280,57 @@ function buildTeacherNarration(params: {
     return `${isLast ? 'இறுதியாக, முக்கிய குறிப்புகளை நினைவுகூர்வோம்.' : 'அடுத்ததாக,'} ${title}. ${body}. ${keyTakeaway ?? ''}`.trim();
   }
 
-  // English natural teacher / documentary / revision narration
+  // English explanatory teacher / documentary / revision narration (natural phrasing + keyword emphasis)
+  const focusTerm = highlightTerm ? `**${highlightTerm}**` : `**${title.replace(/\s*\(\d+\/\d+\)$/, '')}**`;
   const defaultEnIntro =
     style === 'documentary'
       ? `Welcome${ch ? ` to ${ch}` : ''}! Let's begin our deep dive into ${title}.`
       : style === 'revision'
         ? `Welcome${ch ? ` back to ${ch}` : ''}! Let's quickly master ${title}.`
-        : `Welcome${ch ? ` to ${ch}` : ''} to this lesson on ${title}. Let's break down the big idea clearly.`;
+        : `Welcome${ch ? ` to ${ch}` : ''} to this lesson on ${title}. Let's break down every concept clearly.`;
   const opener = isFirst
     ? welcomeGreeting?.trim() || defaultEnIntro
     : isLast
-      ? `To wrap everything up, let's review ${title}.`
-      : index % 2 === 1
-        ? `Next, let's look closely at ${title}.`
-        : `Moving forward, here is what you need to know about ${title}.`;
+      ? `To wrap everything up, let's review **${title}**.`
+      : intent === 'comparison'
+        ? `Let's compare the key differences in **${title}**.`
+        : intent === 'formula'
+          ? `Look closely at the formula and steps for **${title}**.`
+          : intent === 'diagram-explanation'
+            ? `Follow the visual diagram for **${title}** on screen.`
+            : intent === 'definition'
+              ? `Here is the core idea behind ${focusTerm}.`
+              : index % 2 === 1
+                ? `Next, let's understand ${title} clearly.`
+                : `Moving forward, notice how ${title} works in practice.`;
 
   if (quizQuestion && quizOptions && quizOptions.length > 0) {
     const ans = quizOptions[correctOptionIndex ?? 0] ?? quizOptions[0];
-    return `${opener} ${quizQuestion} Take a moment to check the choices on screen. Notice that the correct answer is ${ans}.${keyTakeaway ? ` ${keyTakeaway}` : ''}`;
+    return `${opener} ${quizQuestion} Pause and examine the choices on screen. Notice that the correct answer is **${ans}**.${keyTakeaway ? ` Keep this tip in mind: ${keyTakeaway}.` : ''}`;
   }
 
-  const expandedPoints = bullets
-    .map((b, idx) => {
-      const clean = b.replace(/\*\*/g, '').trim();
-      if (!clean) return '';
-      if (idx === 0) return `First, ${clean.charAt(0).toLowerCase() + clean.slice(1)}`;
-      if (idx === 1) return `In addition, ${clean.charAt(0).toLowerCase() + clean.slice(1)}`;
-      return `Also keep in mind that ${clean.charAt(0).toLowerCase() + clean.slice(1)}`;
-    })
-    .filter(Boolean)
-    .join(' ');
+  const cleanList = bullets.map((b) => b.replace(/\*\*/g, '').trim()).filter(Boolean);
+  let bodyFlow = '';
+  if (intent === 'process' && cleanList.length >= 2) {
+    bodyFlow = `Start with ${cleanList[0]}. From there, it leads directly into ${cleanList.slice(1).join(', followed by ')}.`;
+  } else if (intent === 'comparison' && cleanList.length >= 2) {
+    bodyFlow = `On one side, ${cleanList[0]}. In contrast, ${cleanList[1]}${cleanList.length > 2 ? `. Also notice: ${cleanList.slice(2).join(' ')}` : ''}.`;
+  } else if (intent === 'definition' && cleanList.length >= 1) {
+    bodyFlow = `${cleanList[0]}${cleanList.length > 1 ? `. For example, ${cleanList.slice(1).join(' ')}` : ''}.`;
+  } else {
+    bodyFlow = cleanList
+      .map((b, idx) => {
+        if (idx === 0) return b;
+        if (idx === 1) return `Even more importantly, ${b.charAt(0).toLowerCase() + b.slice(1)}`;
+        return `In addition, ${b.charAt(0).toLowerCase() + b.slice(1)}`;
+      })
+      .join(' ');
+  }
 
   const extra = [
-    expandedPoints,
-    keyTakeaway ? `The key takeaway here is: ${keyTakeaway}.` : '',
-    warningNote ? `Important note to watch out for: ${warningNote}.` : '',
+    bodyFlow,
+    keyTakeaway ? `Exam takeaway: **${keyTakeaway}**.` : '',
+    warningNote ? `Watch out for this trap: **${warningNote}**.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -393,22 +413,34 @@ function splitRawTextIntoSections(rawText: string): ParsedSection[] {
       continue;
     }
 
-    if (sec.bodyLines.length <= 4 && joined.length <= 480) {
-      balanced.push(sec);
+    // Expand overly long prose lines (>140 chars, non-table) BEFORE chunking so bullets never exceed 4 per slide silently
+    const expandedLines: string[] = [];
+    for (const bl of sec.bodyLines) {
+      if (!bl.includes('|') && bl.length > 140) {
+        const sents = splitIntoSentences(bl);
+        expandedLines.push(...(sents.length > 0 ? sents : [bl]));
+      } else {
+        expandedLines.push(bl);
+      }
+    }
+    // Remove exact duplicate lines inside section
+    const dedupedLines = expandedLines.filter((l, idx, arr) => idx === 0 || l.toLowerCase() !== arr[idx - 1].toLowerCase());
+    if (dedupedLines.length === 0) continue;
+
+    // Split cleanly when >4 lines OR >440 characters so no bullet is silently dropped or shrunk tiny
+    const totalChars = dedupedLines.join(' ').length;
+    if (dedupedLines.length <= 4 && totalChars <= 440) {
+      balanced.push({ title: sec.title, bodyLines: dedupedLines });
       continue;
     }
-    const units =
-      sec.bodyLines.length >= 4
-        ? sec.bodyLines
-        : splitIntoSentences(joined);
 
-    const chunkSize = 3;
-    for (let i = 0; i < units.length; i += chunkSize) {
+    const chunkSize = totalChars > 720 ? 3 : 4;
+    const totalParts = Math.ceil(dedupedLines.length / chunkSize);
+    for (let i = 0; i < dedupedLines.length; i += chunkSize) {
       const partIdx = Math.floor(i / chunkSize) + 1;
-      const totalParts = Math.ceil(units.length / chunkSize);
       balanced.push({
         title: totalParts > 1 ? `${sec.title} (${partIdx}/${totalParts})` : sec.title,
-        bodyLines: units.slice(i, i + chunkSize),
+        bodyLines: dedupedLines.slice(i, i + chunkSize),
       });
     }
   }
@@ -531,7 +563,6 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
           })();
 
     const rawBullets = sec.bodyLines
-      .flatMap((line) => (line.length > 155 && !line.includes('|') ? splitIntoSentences(line) : [line]))
       .map(cleanBullet)
       .filter(Boolean);
 
@@ -539,10 +570,10 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
     const tipLine = rawBullets.find(
       (b) => b !== warningLine && /^(?:tip|shortcut|trick|key takeaway|remember|note)[:\s-]/i.test(b),
     );
-    const mainBullets = rawBullets
+    const allMain = rawBullets
       .filter((b) => b !== warningLine && b !== tipLine)
-      .slice(0, 4)
-      .map((b) => clampClauseText(b, 130));
+      .map((b) => clampClauseText(b, 195));
+    const mainBullets = allMain.slice(0, 4);
 
     // Detect explicit markdown pipe tables ONLY (never practice Qs or colon examples)
     const pipeLines = sec.bodyLines.filter((l) => l.includes('|') && !/^\s*\|?[-:\s|]+\|?\s*$/.test(l));
@@ -667,6 +698,8 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
     const narrationScript = buildTeacherNarration({
       title: sec.title,
       bullets: narrationBullets,
+      highlightTerm,
+      intent,
       keyTakeaway: cleanedTip,
       warningNote: warningLine?.replace(/^(?:warning|caution|important|trap|exception)[:\s-]*/i, ''),
       quizQuestion,

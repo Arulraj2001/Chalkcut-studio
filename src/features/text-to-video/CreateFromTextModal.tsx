@@ -1,12 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
   FileText,
   KeyRound,
   Loader2,
   Mic,
   NotebookPen,
   Play,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -14,13 +19,16 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type {
-  AspectRatio,
-  CaptionStyle,
-  PaperTheme,
-  SlideLayoutKind,
-  SubjectDomain,
-  TtsMetadata,
+import { Thumbnail } from '@remotion/player';
+import {
+  ASPECT_RATIO_DIMENSIONS,
+  type AspectRatio,
+  type CaptionStyle,
+  type PaperTheme,
+  type Project,
+  type SlideLayoutKind,
+  type SubjectDomain,
+  type TtsMetadata,
 } from '../../types/project';
 import { SUBJECT_PALETTES } from '../../engine/subjectClassifier';
 import { extractTextFromDocumentFile } from '../../engine/pdfTextExtractor';
@@ -30,6 +38,12 @@ import {
   type GeneratedDeckPlan,
   type NarrationStyle,
 } from '../../engine/textToSlidesEngine';
+import { buildProjectFromDeckPlan } from '../../engine/notebookLayoutBuilder';
+import {
+  checkProjectSlideQuality,
+  type SlideQualityIssue,
+} from '../../engine/slideQualityChecker';
+import { EducationalVideoComposition } from '../../remotion/EducationalVideoComposition';
 import {
   CURATED_VOICE_MODELS,
   generatePiperNarration,
@@ -145,8 +159,111 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
   const [error, setError] = useState<string | null>(null);
 
   const [deckPlan, setDeckPlan] = useState<GeneratedDeckPlan | null>(null);
+  const [showSlidePreviews, setShowSlidePreviews] = useState<boolean>(true);
   const cancelAudioRef = useRef(false);
   const docInputRef = useRef<HTMLInputElement>(null);
+
+  const reviewDiagnostics = useMemo(() => {
+    if (step !== 'review' || !deckPlan || deckPlan.slides.length === 0) {
+      return null;
+    }
+    const previewProject = buildProjectFromDeckPlan({
+      plan: deckPlan,
+      aspectRatio,
+      fps,
+      language,
+      interSlidePauseSec: interSlidePause,
+    });
+    const report = checkProjectSlideQuality(previewProject);
+    const issuesByIndex = new Map<number, SlideQualityIssue[]>();
+    for (const issue of report.issues) {
+      const list = issuesByIndex.get(issue.sceneIndex) ?? [];
+      list.push(issue);
+      issuesByIndex.set(issue.sceneIndex, list);
+    }
+    const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
+    const singleSceneProjects: Project[] = previewProject.scenes.map((scene) => {
+      const sceneClips = previewProject.clips
+        .filter((c) => c.sceneId === scene.id)
+        .map((c) => ({
+          ...c,
+          startTime: Math.max(0, c.startTime - scene.startTime),
+        }));
+      return {
+        ...previewProject,
+        scenes: [
+          {
+            ...scene,
+            order: 0,
+            startTime: 0,
+            transitionIn: { type: 'none', duration: 0 },
+          },
+        ],
+        clips: sceneClips,
+      };
+    });
+    return { report, issuesByIndex, singleSceneProjects, dims };
+  }, [step, deckPlan, aspectRatio, fps, language, interSlidePause]);
+
+  const handleAutoFixDeckIssues = () => {
+    setDeckPlan((prev) => {
+      if (!prev) return prev;
+      const nextSlides: typeof prev.slides = [];
+      for (let i = 0; i < prev.slides.length; i++) {
+        const s = prev.slides[i];
+        const cleanedBullets = s.bullets
+          .map((b) => b.trim())
+          .filter(Boolean);
+        // Drop truly empty duplicate/blank slides when others exist
+        if (!s.title.trim() && cleanedBullets.length === 0 && prev.slides.length > 1) {
+          continue;
+        }
+        // Avoid repeating previous slide's exact bullet set
+        const prevSlide = nextSlides[nextSlides.length - 1];
+        if (
+          prevSlide &&
+          prevSlide.bullets.join('|').toLowerCase() === cleanedBullets.join('|').toLowerCase() &&
+          prev.slides.length > 1
+        ) {
+          continue;
+        }
+        // Split overflowing slides cleanly into continuation slides instead of shrinking/truncating text
+        const totalChars = cleanedBullets.join(' ').length;
+        if (cleanedBullets.length > 4 || totalChars > 440) {
+          const mid = Math.ceil(cleanedBullets.length / 2);
+          const firstHalf = cleanedBullets.slice(0, Math.max(1, mid));
+          const secondHalf = cleanedBullets.slice(Math.max(1, mid));
+          nextSlides.push({
+            ...s,
+            title: secondHalf.length > 0 && !s.title.includes('(1/2)') ? `${s.title} (1/2)` : s.title,
+            bullets: firstHalf,
+          });
+          if (secondHalf.length > 0) {
+            nextSlides.push({
+              ...s,
+              id: `${s.id}_part2`,
+              title: `${s.title.replace(/\s*\(1\/2\)$/, '')} (2/2)`,
+              layoutKind: s.layoutKind === 'title' ? 'explanation' : s.layoutKind,
+              bullets: secondHalf,
+            });
+          }
+          continue;
+        }
+        // Upgrade overly sparse slides to richer illustrated explanation/concept card
+        const fixedLayout =
+          cleanedBullets.length === 0 && s.layoutKind !== 'title' && s.layoutKind !== 'outro-cta'
+            ? 'explanation'
+            : s.layoutKind;
+        nextSlides.push({
+          ...s,
+          bullets: cleanedBullets,
+          layoutKind: fixedLayout,
+        });
+      }
+      return { ...prev, slides: nextSlides.length > 0 ? nextSlides : prev.slides };
+    });
+    pushToast('success', 'Applied safe layout & split fixes without removing educational points.');
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -249,6 +366,7 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
       voiceId: string;
       speakingSpeed: number;
       text: string;
+      segments?: TtsMetadata['segments'];
     }> = [];
 
     if (!skipTts) {
@@ -294,6 +412,7 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
             voiceId,
             speakingSpeed,
             text: slide.narrationScript || slide.title,
+            segments: res.segments,
           });
         }
       } catch (err) {
@@ -961,19 +1080,92 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStep('input')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Edit Source Text</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSlidePreviews((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    {showSlidePreviews ? (
+                      <>
+                        <EyeOff className="h-3.5 w-3.5" />
+                        <span>Hide Previews</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Show Previews</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStep('input')}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Edit Source Text</span>
+                  </button>
+                </div>
               </div>
 
+              {/* Slide Quality Checker Summary */}
+              {reviewDiagnostics && (
+                <div
+                  data-testid="review-quality-banner"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+                    reviewDiagnostics.report.issues.length === 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : reviewDiagnostics.report.errorCount > 0
+                        ? 'border-red-200 bg-red-50 text-red-900'
+                        : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {reviewDiagnostics.report.issues.length === 0 ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    )}
+                    <span className="font-semibold">
+                      {reviewDiagnostics.report.issues.length === 0
+                        ? `Slide Quality Check Passed (${reviewDiagnostics.report.totalScenes} slides verified clean)`
+                        : `Quality Check: ${reviewDiagnostics.report.errorCount} error(s), ${reviewDiagnostics.report.warningCount} warning(s) across ${reviewDiagnostics.report.totalScenes} slides`}
+                    </span>
+                  </div>
+                  {reviewDiagnostics.report.issues.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAutoFixDeckIssues}
+                      className="rounded-md bg-white/90 px-2.5 py-1 text-[11px] font-bold text-slate-800 ring-1 ring-slate-300 hover:bg-white"
+                    >
+                      Auto-Fix Layout & Split Issues
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-3">
-                {deckPlan?.slides.map((slide, idx) => (
-                  <div key={slide.id} className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+                {deckPlan?.slides.map((slide, idx) => {
+                  const slideIssues = reviewDiagnostics?.issuesByIndex.get(idx) ?? [];
+                  const previewProj = reviewDiagnostics?.singleSceneProjects[idx];
+                  const previewScene = previewProj?.scenes[0];
+                  const previewDims = reviewDiagnostics?.dims ?? ASPECT_RATIO_DIMENSIONS[aspectRatio];
+                  const previewFrame = previewScene
+                    ? Math.min(Math.max(20, Math.round(previewScene.duration * fps * 0.65)), Math.max(20, Math.round(previewScene.duration * fps) - 5))
+                    : 30;
+                  return (
+                  <div
+                    key={slide.id}
+                    data-testid={`review-slide-card-${idx}`}
+                    className={`rounded-xl border bg-white p-3.5 space-y-2.5 ${
+                      slideIssues.some((i) => i.severity === 'error')
+                        ? 'border-red-300'
+                        : slideIssues.length > 0
+                          ? 'border-amber-300'
+                          : 'border-slate-200'
+                    }`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-1 min-w-[200px]">
                         <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white tabular-nums">
@@ -999,6 +1191,23 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        {slideIssues.length === 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            <ShieldCheck className="h-3 w-3" />
+                            OK
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              slideIssues.some((i) => i.severity === 'error')
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            {slideIssues.length} {slideIssues.length === 1 ? 'issue' : 'issues'}
+                          </span>
+                        )}
                         {slide.subject && (
                           <span
                             className="hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold"
@@ -1057,13 +1266,47 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <div>
+                    {slideIssues.length > 0 && (
+                      <div className="space-y-1 rounded-lg bg-amber-50/70 px-2.5 py-2 text-[11px] text-amber-900">
+                        {slideIssues.map((iss) => (
+                          <div key={iss.id} className="flex flex-wrap items-baseline gap-1.5">
+                            <span
+                              className={`font-bold uppercase text-[10px] ${
+                                iss.severity === 'error' ? 'text-red-700' : 'text-amber-700'
+                              }`}
+                            >
+                              [{iss.severity}]
+                            </span>
+                            <span className="font-semibold">{iss.message}</span>
+                            <span className="text-slate-600">— {iss.suggestion}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                      {showSlidePreviews && previewProj && previewScene && (
+                        <div className="lg:col-span-4 flex flex-col justify-center">
+                          <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-950 shadow-sm">
+                            <Thumbnail
+                              component={EducationalVideoComposition}
+                              inputProps={{ project: previewProj, assetUrlMap: {} }}
+                              compositionWidth={previewDims.width}
+                              compositionHeight={previewDims.height}
+                              durationInFrames={Math.max(30, Math.round(previewScene.duration * fps))}
+                              fps={fps}
+                              frameToDisplay={previewFrame}
+                              style={{ width: '100%', height: 'auto', display: 'block' }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      <div className={`${showSlidePreviews ? 'lg:col-span-4' : 'lg:col-span-6'}`}>
                         <label className="block text-[11px] font-semibold text-slate-600">
                           Slide Points (1 per line)
                         </label>
                         <textarea
-                          rows={3}
+                          rows={4}
                           value={slide.bullets.join('\n')}
                           onChange={(e) => {
                             const lines = e.target.value.split('\n');
@@ -1081,12 +1324,12 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                           className="mt-1 w-full rounded-lg border border-slate-200 p-2 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
                         />
                       </div>
-                      <div>
+                      <div className={`${showSlidePreviews ? 'lg:col-span-4' : 'lg:col-span-6'}`}>
                         <label className="block text-[11px] font-semibold text-slate-600">
                           Teacher Narration Script (~{slide.estimatedSeconds.toFixed(0)}s)
                         </label>
                         <textarea
-                          rows={3}
+                          rows={4}
                           value={slide.narrationScript}
                           onChange={(e) => {
                             const txt = e.target.value;
@@ -1106,7 +1349,8 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

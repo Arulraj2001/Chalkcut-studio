@@ -15,6 +15,7 @@ import {
 import { fetchBlobWithProgress, getPiperOpfsDir, readOpfsBlob, writeOpfsBlob } from './opfsStorage';
 import { buildProsodicBeats } from './ttsTextNormalizer';
 import { getMasteringProfileForVoice, masterNarrationPcm } from './voiceMasteringDsp';
+import type { TtsTimedSegment } from '../types/project';
 
 export type VoiceGender = 'female' | 'male';
 export type VoiceLangGroup = 'en' | 'hi' | 'ta';
@@ -701,19 +702,199 @@ function concatPcmChunks(pcms: Float32Array[]): Float32Array {
   return merged;
 }
 
+/**
+ * Estimates spoken duration weight using syllables / Indic aksharas + expanded acronyms/numbers
+ * so multi-clause caption splits follow real pronunciation cadence rather than raw byte length.
+ */
+export function estimateSpokenWeight(text: string): number {
+  const clean = text.replace(/\*{1,3}/g, '').trim();
+  if (!clean) return 1;
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  let weight = 0;
+  for (const tok of tokens) {
+    const bare = tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    if (!bare) continue;
+    // Uppercase acronyms ("CPU", "RAM", "ALU") are spoken letter-by-letter (~1.4 beats/letter)
+    if (/^[A-Z]{2,6}$/.test(bare)) {
+      weight += bare.length * 1.45;
+    } else if (/^\d{2,}$/.test(bare)) {
+      // Numbers ("1947", "400") expand into several spoken words
+      weight += Math.min(8, 1.5 + bare.length * 0.9);
+    } else {
+      // Rough vowel-cluster count works uniformly across English + Devanagari/Tamil matras
+      const vowelClusters = bare.match(/[aeiouy\u0904-\u0914\u093e-\u094c\u0b85-\u0b94\u0bbe-\u0bcc]+/gi);
+      weight += Math.max(1.2, (vowelClusters?.length ?? Math.ceil(bare.length / 3.2)) * 1.15);
+    }
+    if (/[,;:.!?।]$/.test(tok)) weight += 0.9;
+  }
+  return Math.max(2, weight);
+}
+
+function splitCleanPhrasesForAlignment(text: string, maxChars = 54): string[] {
+  const clean = text
+    .replace(/\*{1,3}([^*]+)\*{1,3}/g, '$1')
+    .replace(/\*+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const clauses = clean
+    .split(/(?<=[.!?।,;:])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  for (const c of clauses) {
+    if (c.length <= maxChars) {
+      if (out.length > 0 && c.length < 18 && `${out[out.length - 1]} ${c}`.length <= maxChars + 6) {
+        out[out.length - 1] = `${out[out.length - 1]} ${c}`;
+      } else {
+        out.push(c);
+      }
+      continue;
+    }
+    const words = c.split(/\s+/);
+    let line = '';
+    for (const w of words) {
+      if (!line) line = w;
+      else if (`${line} ${w}`.length <= maxChars) line = `${line} ${w}`;
+      else {
+        out.push(line);
+        line = w;
+      }
+    }
+    if (line) {
+      if (out.length > 0 && line.length < 14 && `${out[out.length - 1]} ${line}`.length <= maxChars + 8) {
+        out[out.length - 1] = `${out[out.length - 1]} ${line}`;
+      } else {
+        out.push(line);
+      }
+    }
+  }
+  return out.length > 0 ? out : [clean];
+}
+
+/**
+ * Finds active speech onset/offset in PCM samples and snaps sub-phrase boundaries
+ * cleanly onto real acoustic pause valleys (short low-RMS dips >= 70ms).
+ */
+export function buildEnergyAlignedSegmentsFromPcm(
+  samples: Float32Array,
+  sampleRate: number,
+  displayText: string,
+  baseOffsetSec = 0,
+): TtsTimedSegment[] {
+  const phrases = splitCleanPhrasesForAlignment(displayText, 54);
+  if (phrases.length === 0) return [];
+  const totalDur = Math.max(0.1, samples.length / Math.max(8000, sampleRate));
+
+  const hop = Math.max(120, Math.round(sampleRate * 0.015)); // 15ms frames
+  const frameRms: number[] = [];
+  let maxRms = 0;
+  for (let start = 0; start < samples.length; start += hop) {
+    const end = Math.min(samples.length, start + hop);
+    let sq = 0;
+    for (let i = start; i < end; i++) sq += samples[i] * samples[i];
+    const rms = Math.sqrt(sq / Math.max(1, end - start));
+    frameRms.push(rms);
+    if (rms > maxRms) maxRms = rms;
+  }
+
+  // Silence fallback when RMS is near zero (e.g. silent buffer)
+  let onsetSec = 0;
+  let offsetSec = totalDur;
+  const pauseMidpointsSec: number[] = [];
+
+  if (maxRms > 0.002 && frameRms.length > 4) {
+    const gate = Math.max(0.0025, maxRms * 0.065);
+    let firstActive = 0;
+    while (firstActive < frameRms.length && frameRms[firstActive] < gate) firstActive++;
+    let lastActive = frameRms.length - 1;
+    while (lastActive > firstActive && frameRms[lastActive] < gate) lastActive--;
+
+    onsetSec = Math.max(0, (firstActive * hop) / sampleRate - 0.025);
+    offsetSec = Math.min(totalDur, ((lastActive + 1) * hop) / sampleRate + 0.045);
+    if (offsetSec - onsetSec < 0.2) {
+      onsetSec = 0;
+      offsetSec = totalDur;
+    }
+
+    // Collect acoustic pause valleys (>= 5 frames = ~75ms) strictly inside speech bounds
+    let runStart = -1;
+    for (let f = firstActive; f <= lastActive; f++) {
+      if (frameRms[f] < gate) {
+        if (runStart === -1) runStart = f;
+      } else {
+        if (runStart !== -1 && f - runStart >= 5) {
+          const midFrame = (runStart + f) / 2;
+          pauseMidpointsSec.push((midFrame * hop) / sampleRate);
+        }
+        runStart = -1;
+      }
+    }
+  }
+
+  if (phrases.length === 1) {
+    return [
+      {
+        text: phrases[0],
+        startOffsetSec: Number((baseOffsetSec + onsetSec).toFixed(3)),
+        endOffsetSec: Number((baseOffsetSec + offsetSec).toFixed(3)),
+      },
+    ];
+  }
+
+  const weights = phrases.map((p) => estimateSpokenWeight(p));
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const activeSpan = Math.max(0.25, offsetSec - onsetSec);
+
+  const boundaries: number[] = [onsetSec];
+  let cumW = 0;
+  for (let i = 0; i < phrases.length - 1; i++) {
+    cumW += weights[i];
+    const predictedSec = onsetSec + activeSpan * (cumW / totalWeight);
+    const minCut = boundaries[i] + 0.35;
+    const maxCut = offsetSec - (phrases.length - 1 - i) * 0.35;
+    const clampedTarget = Math.min(maxCut, Math.max(minCut, predictedSec));
+
+    // Snap target cut to closest real acoustic pause within +/-22% of active span
+    const searchRadius = Math.max(0.25, activeSpan * 0.22);
+    let snapped = clampedTarget;
+    let bestDist = searchRadius;
+    for (const mid of pauseMidpointsSec) {
+      if (mid < minCut || mid > maxCut) continue;
+      const dist = Math.abs(mid - clampedTarget);
+      if (dist < bestDist) {
+        bestDist = dist;
+        snapped = mid;
+      }
+    }
+    boundaries.push(snapped);
+  }
+  boundaries.push(offsetSec);
+
+  return phrases.map((txt, idx) => ({
+    text: txt,
+    startOffsetSec: Number((baseOffsetSec + boundaries[idx]).toFixed(3)),
+    endOffsetSec: Number((baseOffsetSec + Math.max(boundaries[idx] + 0.18, boundaries[idx + 1])).toFixed(3)),
+  }));
+}
+
 async function synthesizeWithIndicTinyOnnx(
   text: string,
   spec: CuratedVoiceModel,
   speed: number,
   onProgress?: (event: TtsProgressEvent) => void,
-): Promise<Blob> {
+): Promise<{ blob: Blob; segments: TtsTimedSegment[] }> {
   const repo = spec.indicRepo || 'sulabhkatiyar/indic-tiny-tts-tamil';
   const voiceKey = spec.indicVoiceKey ?? (spec.gender === 'male' ? 'male' : 'female');
   const beats = buildProsodicBeats(text, spec.langGroup);
-  const chunks = beats.length > 0 ? beats : [{ text: text.trim(), role: 'normal' as const, speedMultiplier: 1, emphasisGainDb: 0, pauseAfterMs: 180 }];
+  const chunks = beats.length > 0 ? beats : [{ text: text.trim(), displayText: text.trim(), role: 'normal' as const, speedMultiplier: 1, emphasisGainDb: 0, pauseAfterMs: 180 }];
 
   const pcms: Float32Array[] = [];
+  const segments: TtsTimedSegment[] = [];
   let sampleRate = 24000;
+  let sampleCursor = 0;
 
   for (let i = 0; i < chunks.length; i++) {
     const beat = chunks[i];
@@ -732,7 +913,17 @@ async function synthesizeWithIndicTinyOnnx(
     });
     sampleRate = res.sampleRate;
     if (res.samples.length === 0) continue;
-    pcms.push(appendEmphasisAndPause(res.samples, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate));
+    const beatStartSec = sampleCursor / sampleRate;
+    const aligned = buildEnergyAlignedSegmentsFromPcm(
+      res.samples,
+      sampleRate,
+      beat.displayText || beat.text,
+      beatStartSec,
+    );
+    segments.push(...aligned);
+    const padded = appendEmphasisAndPause(res.samples, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate);
+    pcms.push(padded);
+    sampleCursor += padded.length;
   }
 
   const merged = concatPcmChunks(pcms);
@@ -741,7 +932,10 @@ async function synthesizeWithIndicTinyOnnx(
     sampleRate,
     getMasteringProfileForVoice({ voiceId: spec.id, gender: spec.gender, langGroup: spec.langGroup }),
   );
-  return encodeFloat32ToWavBlob(mastered, sampleRate);
+  return {
+    blob: encodeFloat32ToWavBlob(mastered, sampleRate),
+    segments,
+  };
 }
 
 async function synthesizeWithPiperOnnx(
@@ -749,7 +943,7 @@ async function synthesizeWithPiperOnnx(
   spec: CuratedVoiceModel,
   speed = 1,
   onProgress?: (event: TtsProgressEvent) => void,
-): Promise<Blob> {
+): Promise<{ blob: Blob; segments: TtsTimedSegment[] }> {
   if (spec.backend === 'indic-tiny') {
     return synthesizeWithIndicTinyOnnx(text, spec, speed, onProgress);
   }
@@ -760,10 +954,12 @@ async function synthesizeWithPiperOnnx(
   const beats =
     rawBeats.length > 0
       ? rawBeats
-      : [{ text: splitSpeechChunks(text).join(' ') || text.trim(), role: 'normal' as const, speedMultiplier: 1, emphasisGainDb: 0, pauseAfterMs: 180 }];
+      : [{ text: splitSpeechChunks(text).join(' ') || text.trim(), displayText: text.trim(), role: 'normal' as const, speedMultiplier: 1, emphasisGainDb: 0, pauseAfterMs: 180 }];
 
   const sampleRate = config.audio.sample_rate || 22050;
   const pcms: Float32Array[] = [];
+  const segments: TtsTimedSegment[] = [];
+  let sampleCursor = 0;
   const safeSpeed = Math.max(0.75, Math.min(1.4, speed));
 
   const speakerCount = Object.keys(config.speaker_id_map ?? {}).length;
@@ -807,7 +1003,17 @@ async function synthesizeWithPiperOnnx(
     const result = await session.run(feeds);
     const out = result.output;
     const rawData = new Float32Array(out.data as Float32Array);
-    pcms.push(appendEmphasisAndPause(rawData, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate));
+    const beatStartSec = sampleCursor / sampleRate;
+    const aligned = buildEnergyAlignedSegmentsFromPcm(
+      rawData,
+      sampleRate,
+      beat.displayText || beat.text,
+      beatStartSec,
+    );
+    segments.push(...aligned);
+    const padded = appendEmphasisAndPause(rawData, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate);
+    pcms.push(padded);
+    sampleCursor += padded.length;
   }
 
   const merged = concatPcmChunks(pcms);
@@ -816,7 +1022,10 @@ async function synthesizeWithPiperOnnx(
     sampleRate,
     getMasteringProfileForVoice({ voiceId: spec.id, gender: spec.gender, langGroup: spec.langGroup }),
   );
-  return encodeFloat32ToWavBlob(mastered, sampleRate);
+  return {
+    blob: encodeFloat32ToWavBlob(mastered, sampleRate),
+    segments,
+  };
 }
 
 /**
@@ -913,6 +1122,7 @@ export async function generatePiperNarration(
   blob: Blob;
   duration: number;
   engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
+  segments: TtsTimedSegment[];
   warning?: string;
 }> {
   const cleanText = text.trim();
@@ -964,12 +1174,19 @@ export async function generatePiperNarration(
         );
         const baseWav = encodeFloat32ToWavBlob(masteredCloud, 24000);
         const stretched = await changeWavSpeakingSpeed(baseWav, speed);
-        const duration = await measureWavBlobDuration(stretched.blob);
+        const stretchedDecoded = decodePcmWavBuffer(await stretched.blob.arrayBuffer());
+        const duration = stretchedDecoded
+          ? stretchedDecoded.samples.length / stretchedDecoded.sampleRate
+          : await measureWavBlobDuration(stretched.blob);
+        const segments = stretchedDecoded
+          ? buildEnergyAlignedSegmentsFromPcm(stretchedDecoded.samples, stretchedDecoded.sampleRate, cleanText)
+          : buildEnergyAlignedSegmentsFromPcm(masteredCloud, 24000, cleanText);
         onProgress?.({ phase: 'done', percent: 100, message: 'Cloud narration audio ready.' });
         return {
           blob: stretched.blob,
           duration,
           engine: 'gemini-cloud-tts',
+          segments,
         };
       }
     } catch (cloudErr) {
@@ -983,28 +1200,55 @@ export async function generatePiperNarration(
   }
 
   try {
-    const masteredWavBlob = await synthesizeWithPiperOnnx(cleanText, spec, speed, onProgress);
-    const decoded = decodePcmWavBuffer(await masteredWavBlob.arrayBuffer());
+    const onnxRes = await synthesizeWithPiperOnnx(cleanText, spec, speed, onProgress);
+    const decoded = decodePcmWavBuffer(await onnxRes.blob.arrayBuffer());
     const duration = decoded
       ? decoded.samples.length / decoded.sampleRate
-      : await measureWavBlobDuration(masteredWavBlob);
+      : await measureWavBlobDuration(onnxRes.blob);
     onProgress?.({ phase: 'done', percent: 100, message: `${spec.label} studio audio ready.` });
     return {
-      blob: masteredWavBlob,
+      blob: onnxRes.blob,
       duration,
       engine: 'piper-onnx',
+      segments: onnxRes.segments,
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'Unable to load Piper ONNX runtime';
     const fallback = synthesizeOfflineCadenceNarration(cleanText);
     const stretched = await changeWavSpeakingSpeed(fallback.blob, speed);
+    const decodedFallback = decodePcmWavBuffer(await stretched.blob.arrayBuffer());
+    // Offline cadence pulses evenly per word: compute exact word-proportion segments matching audio!
+    const fallbackSegments = decodedFallback
+      ? buildWordAlignedCadenceSegments(cleanText, stretched.duration)
+      : [];
     return {
       blob: stretched.blob,
       duration: stretched.duration,
       engine: 'synthesized-fallback',
+      segments: fallbackSegments,
       warning: `Piper ONNX model could not load (${reason}). Generated a timed WAV placeholder so timeline sync & export remain working.`,
     };
   }
+}
+
+/**
+ * Aligns offline cadence narration strictly to the word-step grid emitted by synthesizeOfflineCadenceNarration.
+ */
+function buildWordAlignedCadenceSegments(cleanText: string, totalDurationSec: number): TtsTimedSegment[] {
+  const words = cleanText.replace(/\s+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const wordStep = totalDurationSec / words.length;
+  const phrases = splitCleanPhrasesForAlignment(cleanText, 54);
+  const out: TtsTimedSegment[] = [];
+  let wordCursor = 0;
+  for (const ph of phrases) {
+    const phWords = Math.max(1, ph.split(/\s+/).filter(Boolean).length);
+    const startOffsetSec = Number((wordCursor * wordStep).toFixed(3));
+    wordCursor = Math.min(words.length, wordCursor + phWords);
+    const endOffsetSec = Number(Math.max(startOffsetSec + 0.18, wordCursor * wordStep - wordStep * 0.12).toFixed(3));
+    out.push({ text: ph, startOffsetSec, endOffsetSec: Math.min(totalDurationSec, endOffsetSec) });
+  }
+  return out;
 }
 
 export interface SystemVoiceCandidate {
@@ -1187,8 +1431,8 @@ export async function previewVoiceSample(params: {
       ? await isIndicTinyModelCached(spec.indicRepo || '')
       : Boolean(await readOpfsBlob(`${spec.modelKey}.onnx`));
   if (hasCachedModel || allowDownload) {
-    const masteredWav = await synthesizeWithPiperOnnx(text, spec, speed, onProgress);
-    const url = URL.createObjectURL(masteredWav);
+    const masteredRes = await synthesizeWithPiperOnnx(text, spec, speed, onProgress);
+    const url = URL.createObjectURL(masteredRes.blob);
     previewAudioCache.set(cacheKey, url);
     await playBlobUrl(url);
     return { source: 'piper-neural', label: spec.label };

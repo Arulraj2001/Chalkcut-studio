@@ -17,6 +17,7 @@ import {
   type SlideLayoutKind,
   type TrackRole,
   type TtsMetadata,
+  type TtsTimedSegment,
 } from '../types/project';
 import {
   applyStaggeredTimingToClips,
@@ -177,6 +178,7 @@ interface EditorState {
       voiceId: string;
       speakingSpeed: number;
       text: string;
+      segments?: TtsTimedSegment[];
     }>;
   }) => Promise<Project>;
   regenerateSceneNarration: (params: {
@@ -196,7 +198,7 @@ interface EditorState {
     voiceId: string;
     speakingSpeed: number;
     sceneAudios: SynthesizedMcqSceneAudio[];
-    summaryNarration?: { blob: Blob; duration: number; voiceId: string };
+    summaryNarration?: { blob: Blob; duration: number; voiceId: string; segments?: TtsTimedSegment[] };
   }) => Promise<Project>;
   rebuildMcqScene: (params: {
     sceneId: string;
@@ -977,6 +979,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               engine: nar.engine,
               generatedAt: Date.now(),
               speakingSpeed: nar.speakingSpeed,
+              segments: nar.segments,
             },
           });
         }
@@ -1103,6 +1106,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             engine: result.engine,
             generatedAt: Date.now(),
             speakingSpeed,
+            segments: result.segments,
           },
         };
 
@@ -1186,6 +1190,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               engine: audioBundle.narrationEngine,
               generatedAt: Date.now(),
               speakingSpeed,
+              segments: audioBundle.narrationSegments,
             },
           });
         }
@@ -1274,6 +1279,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               engine: 'piper-onnx',
               generatedAt: Date.now(),
               speakingSpeed,
+              segments: summaryNarration.segments,
             },
           });
         }
@@ -1414,6 +1420,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             engine: audioBundle.narrationEngine,
             generatedAt: Date.now(),
             speakingSpeed,
+            segments: audioBundle.narrationSegments,
           },
         });
       } else if (existingA1) {

@@ -25,11 +25,12 @@ import { buildDataChartSvgUrl } from './chartSvgBuilder';
 import { buildDomainDiagramDataUrl, selectDomainDiagramForSlide } from './diagramGenerators';
 import type { ContentLanguage, GeneratedDeckPlan, GeneratedSlidePlan } from './textToSlidesEngine';
 
-function fitFontSize(basePx: number, text: string, comfortableChars: number, minPx = 20): number {
+function fitFontSize(basePx: number, text: string, comfortableChars: number, minPx = 22): number {
+  const safeMin = basePx >= 24 ? Math.max(22, minPx) : minPx;
   const len = text.trim().length;
   if (len <= comfortableChars) return basePx;
-  const ratio = Math.max(0.62, Math.sqrt(comfortableChars / len));
-  return Math.max(minPx, Math.round(basePx * ratio));
+  const ratio = Math.max(0.66, Math.sqrt(comfortableChars / len));
+  return Math.max(safeMin, Math.round(basePx * ratio));
 }
 
 function extractShortcutKeys(text: string): string[] {
@@ -489,7 +490,10 @@ export function buildClipsForSlidePlan(params: {
   } else if (layout === 'definition') {
     addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
     const defText = slide.bullets[0] || slide.title;
-    const exampleText = slide.bullets.slice(1, 3).join('\n• ') || slide.highlightTerm || slide.bullets[0] || '';
+    const exampleText = slide.bullets.slice(1, 3).join('\n• ') || slide.keyTakeaway || '';
+    const centerY = !exampleText && !isPortrait ? height * 0.50 : isPortrait ? height * 0.52 : height * 0.43;
+    const cardY = !exampleText && !isPortrait ? height * 0.50 : isPortrait ? height * 0.31 : height * 0.43;
+    const cardH = !exampleText && !isPortrait ? height * 0.44 : isPortrait ? height * 0.2 : height * 0.36;
     const illClip = makeIllustrationClip({
       sceneId,
       name: 'Definition Visual',
@@ -497,9 +501,9 @@ export function buildClipsForSlidePlan(params: {
       startTime,
       duration,
       x: isPortrait ? cx : leftPad + cw * 0.78,
-      y: isPortrait ? height * 0.52 : height * 0.43,
+      y: centerY,
       width: isPortrait ? cw * 0.44 : cw * 0.34,
-      height: isPortrait ? height * 0.2 : height * 0.36,
+      height: cardH,
       preset: 'zoom',
     });
     illClip.effects.frameDecoration = 'taped';
@@ -512,9 +516,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.3,
-        y: isPortrait ? height * 0.31 : height * 0.43,
+        y: cardY,
         width: isPortrait ? cw * 0.9 : cw * 0.56,
-        height: isPortrait ? height * 0.2 : height * 0.36,
+        height: cardH,
         fill: pal.cardTint,
         stroke: pal.primary,
         preset: 'fade-in',
@@ -531,9 +535,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.3,
-        y: (isPortrait ? height * 0.31 : height * 0.43) + height * 0.025,
+        y: cardY + height * 0.025,
         width: isPortrait ? cw * 0.82 : cw * 0.5,
-        height: isPortrait ? height * 0.14 : height * 0.25,
+        height: isPortrait ? height * 0.14 : cardH * 0.72,
         fontSize: fitFontSize(fs(34), defText, 95, fs(23)),
         fontWeight: 600,
         color: '#0F172A',

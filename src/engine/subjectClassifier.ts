@@ -99,9 +99,10 @@ export const SUBJECT_PALETTES: Record<SubjectDomain, SubjectPalette> = {
 
 const SUBJECT_KEYWORDS: Record<Exclude<SubjectDomain, 'general'>, string[]> = {
   'computer-science': [
+    'computer fundamentals', 'primary memory', 'secondary storage', 'input unit', 'output unit',
     'cpu', 'central processing unit', 'alu', 'control unit', 'register', 'cache', 'ram', 'rom',
     'memory organization', 'memory hierarchy', 'input/output', 'input device', 'output device',
-    'port', 'usb', 'hdmi', 'motherboard', 'windows explorer', 'shortcut', 'ctrl+', 'ms word',
+    'usb port', 'hdmi', 'motherboard', 'windows explorer', 'keyboard shortcut', 'shortcut key', 'ctrl+', 'ms word',
     'ms excel', 'powerpoint', 'internet', 'email', 'e-banking', 'http', 'https', 'tcp', 'ip',
     'osi', 'router', 'switch', 'modem', 'hub', 'gateway', 'protocol', 'firewall', 'cyber',
     'virus', 'worm', 'trojan', 'phishing', 'ransomware', 'malware', 'hacking', 'encryption',
@@ -167,7 +168,13 @@ export function classifySubjectDomain(text: string): SubjectDomain {
     [Exclude<SubjectDomain, 'general'>, string[]]
   >) {
     for (const kw of keywords) {
-      if (lower.includes(kw)) {
+      // Short alphanumeric tokens or single words use word boundaries so e.g. 'ip'/'rom'/'ram'
+      // never match inside unrelated words like 'multiplication', 'from', or 'diagram'.
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = /^[a-z0-9]/.test(kw) && /[a-z0-9]$/.test(kw)
+        ? new RegExp(`\\b${escaped}\\b`, 'i')
+        : new RegExp(escaped, 'i');
+      if (pattern.test(lower)) {
         // Multi-word domain phrases score stronger than single tokens
         scores[domain] += kw.includes(' ') ? 3 : 1.5;
       }

@@ -12,11 +12,13 @@ import {
 import { buildDataChartSvgUrl } from './chartSvgBuilder';
 import { classifySubjectDomain } from './subjectClassifier';
 import {
+  buildEnergyAlignedSegmentsFromPcm,
   CURATED_VOICE_MODELS,
   getVoicesForLanguage,
   pickSystemSpeechVoice,
   resolveVoiceModel,
 } from './piperTtsEngine';
+import { planFastRenderSlices } from './fastCanvasExporter';
 import { buildProsodicBeats, normalizeTextForTts } from './ttsTextNormalizer';
 import { getMasteringProfileForVoice, masterNarrationPcm } from './voiceMasteringDsp';
 import { irfft1024 } from './indicTinyTtsEngine';
@@ -26,6 +28,7 @@ import {
   getActiveCaptionAtTime,
   splitCaptionChunks,
 } from './captionEngine';
+import { checkDeckPlanQuality, checkProjectSlideQuality } from './slideQualityChecker';
 
 const SAMPLE_TEXT = `# Photosynthesis Revision Notes
 Plants convert light energy into chemical energy inside chloroplasts.
@@ -590,12 +593,13 @@ test('Multi-voice EN/HI/TA Male & Female catalog and synced caption SRT engine',
   assert.equal(resolveVoiceModel('ta_IN-indic_tiny-male').backend, 'indic-tiny');
   assert.ok(resolveVoiceModel('ta_IN-ValluvarNeural-medium').onnxUrl?.includes('ValluvarNeural'));
 
-  // Caption engine splits multilingual lines & formats valid SRT
+  // Caption engine splits multilingual lines, strips markdown **emphasis**, & formats valid SRT
   const chunks = splitCaptionChunks(
-    'First, a process in Ready state waits for CPU scheduling cleanly. नमस्ते, आज के पाठ में आपका स्वागत है। आइए प्रत्येक चरण को विस्तार से समझते हैं।',
+    'First, let us understand **CPU Registers** clearly. नमस्ते, आज के पाठ में आपका स्वागत है। आइए प्रत्येक चरण को विस्तार से समझते हैं।',
     54,
   );
   assert.ok(chunks.length >= 3);
+  assert.ok(!chunks.some((c) => c.includes('*')), 'Caption chunks must never show raw markdown asterisks');
   assert.ok(!chunks.includes('First,'), 'Should keep brief transition comma attached to clause');
 
   const deck = generateSlidesOfflineHeuristic({
@@ -621,4 +625,458 @@ test('Multi-voice EN/HI/TA Male & Female catalog and synced caption SRT engine',
   const srt = exportCaptionsToSrt(cues);
   assert.ok(srt.includes(' --> '));
   assert.ok(srt.startsWith('1\n'));
+});
+
+test('Zero-loss slide splitting preserves long prose and 6+ bullets across continuation slides', () => {
+  const denseLesson = `# Computer Architecture Deep Dive
+## Memory & Pipeline Stages
+- Fetch Unit: Reads instructions from L1 instruction cache sequentially without stalling on predicted branches.
+- Decode Unit: Breaks complex machine opcodes into micro-operations for execution ports.
+- Execute ALU: Performs integer addition, subtraction, bitwise logic, and shift operations inside CPU cores.
+- Memory Stage: Handles L1/L2 cache lookups and translates virtual memory addresses via TLB.
+- Writeback Stage: Commits register results cleanly in strict architectural program order.
+- UniqueTailMarker: Seventh bullet point must never be silently dropped by slide splitting logic.`;
+
+  const deck = generateSlidesOfflineHeuristic({
+    rawText: denseLesson,
+    paperTheme: 'spiral-dotgrid',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+
+  const combinedBullets = deck.slides.flatMap((s) => s.bullets).join('\n');
+  assert.ok(
+    combinedBullets.includes('UniqueTailMarker'),
+    '7th bullet must be preserved via continuation slide instead of truncated',
+  );
+  assert.ok(
+    deck.slides.some((s) => /\(\d+\/\d+\)/.test(s.title) || deck.slides.length >= 4),
+    'Dense section should split into balanced continuation slides',
+  );
+  for (const s of deck.slides) {
+    assert.ok(
+      !s.narrationScript.startsWith(`${s.title}. ${s.bullets[0] ?? ''}`),
+      'Teacher narration should use natural explanatory openers rather than robotic verbatim reads',
+    );
+  }
+});
+
+test('Subject-aware domain visuals & quality verification across all 8 required educational topics', () => {
+  const numberSeriesSvg = selectDomainDiagramForSlide(
+    'Number Series Pattern Analysis',
+    '2, 6, 12, 20, 30 find next term using +4, +6, +8, +10 differences',
+    'quantitative',
+  );
+  assert.equal(numberSeriesSvg, 'number-series-arcs');
+
+  const percentageSvg = selectDomainDiagramForSlide(
+    'Percentage to Fraction Benchmarks',
+    'Convert 25% into 1/4 and 12.5% into 1/8 for rapid exam calculations',
+    'quantitative',
+  );
+  assert.equal(percentageSvg, 'percentage-ratio-bar');
+
+  const historySvg = selectDomainDiagramForSlide(
+    'Indian National Movement (1885–1947)',
+    'Non-Cooperation 1920, Civil Disobedience 1930, Quit India 1942',
+    'general-awareness',
+  );
+  assert.equal(historySvg, 'indian-history-scroll');
+
+  for (const id of ['number-series-arcs', 'percentage-ratio-bar', 'indian-history-scroll'] as const) {
+    const uri = buildDomainDiagramDataUrl(id);
+    assert.ok(uri.startsWith('data:image/svg+xml'), `Expected valid SVG data URI for ${id}`);
+  }
+
+  const curriculumFixtures: Array<{ name: string; expectedDomain?: string; rawText: string }> = [
+    {
+      name: 'Parts of Speech',
+      expectedDomain: 'english',
+      rawText: `# Parts of Speech Grammar Guide
+Every sentence relies on nouns, verbs, adjectives, and prepositions working together clearly.
+
+## Core Word Classes
+- Noun: Names a person, place, idea, or object (Example: notebook, wisdom).
+- Verb: Expresses action or state of being (Example: calculates, writes).
+- Adjective: Modifies a noun cleanly (Example: bright, accurate).
+- Preposition: Shows spatial or time relationship between terms (Example: inside, before).`,
+    },
+    {
+      name: 'Computer Fundamentals',
+      expectedDomain: 'computer-science',
+      rawText: `# Computer Fundamentals
+A computer converts raw data into meaningful output through input, processing, storage, and output units.
+
+## Functional Units & Memory Hierarchy
+Input Device | Role | Example
+Keyboard & Mouse | Capture user commands | USB / Bluetooth
+RAM (Primary) | Volatile fast workspace | DDR5 16GB
+SSD (Secondary) | Non-volatile long-term storage | NVMe Drive`,
+    },
+    {
+      name: 'CPU Architecture',
+      expectedDomain: 'computer-science',
+      rawText: `# CPU Architecture & Registers
+The Central Processing Unit runs the Fetch-Decode-Execute cycle coordinated by the Control Unit and ALU.
+
+## Key Internal Components
+- Control Unit (CU): Directs timing and instruction flow between registers and memory.
+- Arithmetic Logic Unit (ALU): Computes binary arithmetic and boolean comparisons.
+- Registers: Ultra-fast on-chip storage such as PC, IR, MAR, and MDR.`,
+    },
+    {
+      name: 'Seating Arrangements',
+      expectedDomain: 'reasoning',
+      rawText: `# Circular Seating Arrangement
+Eight friends P, Q, R, S, T, U, V, and W sit around a circular table facing the center.
+
+## Step-by-Step Solving Strategy
+- Lock definite positions first before trying multiple branching cases.
+- Facing center means left is clockwise and right is anti-clockwise.
+- Example: P sits third to the right of Q while S faces P directly across.`,
+    },
+    {
+      name: 'Number Series',
+      expectedDomain: 'quantitative',
+      rawText: `# Number Series Shortcuts
+Number series questions test difference chains, alternating operations, and square/cube progressions.
+
+## Pattern Identification Steps
+- Check adjacent differences first: +4, +6, +8, +10 reveals a second-order linear rule.
+- Check multiplication plus offset: 3, 7, 15, 31 follows x2 + 1 cleanly.
+- Verify prime numbers and square differences (n^2 - 1) before guessing.`,
+    },
+    {
+      name: 'Percentage and Profit & Loss',
+      expectedDomain: 'quantitative',
+      rawText: `# Percentage and Profit & Loss
+Profit or loss percentage is always calculated on Cost Price (CP), whereas discount is calculated on Marked Price (MP).
+
+## Essential Exam Formulas
+- Profit % = (Profit / CP) x 100 when SP > CP.
+- Successive Change % = a + b + (a x b) / 100.
+- Example: Buying at Rs 400 and selling at Rs 500 yields a 25% profit.`,
+    },
+    {
+      name: 'Data Interpretation',
+      expectedDomain: 'data-interpretation',
+      rawText: `# Data Interpretation Revenue Analysis
+Quarterly regional sales tables help calculate percentage share, growth rate, and ratio comparisons accurately.
+
+## Regional Quarterly Sales (in Lakhs)
+Region | Q1 | Q2 | Q3
+North | 45 | 60 | 75
+South | 50 | 55 | 70
+West | 35 | 48 | 62`,
+    },
+    {
+      name: 'Indian History',
+      expectedDomain: 'general-awareness',
+      rawText: `# Modern Indian History Timeline
+Key constitutional and mass movements shaped India's independence struggle between 1885 and 1947.
+
+## Milestone Events
+- 1885: Foundation of Indian National Congress in Bombay.
+- 1920: Non-Cooperation Movement led across towns and villages.
+- 1930: Dandi Salt March launched Civil Disobedience nationwide.
+- 1947: Indian Independence Act established sovereign nationhood.`,
+    },
+  ];
+
+  for (const fixture of curriculumFixtures) {
+    const plan = generateSlidesOfflineHeuristic({
+      rawText: fixture.rawText,
+      paperTheme: 'spiral-dotgrid',
+      language: 'en',
+      narrationStyle: 'teacher',
+      speakingSpeed: 1.0,
+      aiMode: 'offline',
+    });
+    assert.ok(plan.slides.length >= 3, `${fixture.name} must generate >= 3 slides`);
+    if (fixture.expectedDomain) {
+      assert.equal(plan.subject, fixture.expectedDomain, `Domain mismatch for ${fixture.name}`);
+    }
+
+    const planReport = checkDeckPlanQuality(plan);
+    assert.equal(
+      planReport.errorCount,
+      0,
+      `Expected 0 quality errors for ${fixture.name}, got: ${JSON.stringify(planReport.issues)}`,
+    );
+
+    const project = buildProjectFromDeckPlan({
+      plan,
+      aspectRatio: '16:9',
+      fps: 30,
+      language: 'en',
+      interSlidePauseSec: 0.5,
+    });
+    const textClips = project.clips.filter((c) => c.type === 'text');
+    for (const tc of textClips) {
+      if (!/badge|tag|label|margin|caption|stamp/i.test(tc.name)) {
+        assert.ok(
+          (tc.textStyle?.fontSize ?? 24) >= 22,
+          `${fixture.name} has unreadable tiny text (${tc.textStyle?.fontSize}px) in clip "${tc.name}"`,
+        );
+      }
+    }
+  }
+});
+
+test('Slide Quality Checker detects empty slides, incomplete sentences, overlaps, tiny text, and missing assets', () => {
+  const basePlan = generateSlidesOfflineHeuristic({
+    rawText: SAMPLE_TEXT,
+    paperTheme: 'clean',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+  const project = buildProjectFromDeckPlan({
+    plan: basePlan,
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    interSlidePauseSec: 0.5,
+  });
+
+  // Inject deliberate defects onto scene 0 + an empty scene
+  const s0 = project.scenes[0];
+  const sampleTextClip = project.clips.find((c) => c.type === 'text')!;
+  const brokenProject = {
+    ...project,
+    scenes: [
+      ...project.scenes,
+      {
+        ...s0,
+        id: 'scene_empty_test',
+        title: 'Blank Placeholder',
+        order: project.scenes.length,
+        startTime: 999,
+      },
+    ],
+    clips: [
+      ...project.clips,
+      // Tiny text + clipped sentence
+      {
+        ...sampleTextClip,
+        id: 'clip_tiny_incomplete',
+        sceneId: s0.id,
+        track: 'V3' as const,
+        name: 'Tiny Clipped',
+        startTime: s0.startTime,
+        duration: s0.duration,
+        transform: { ...sampleTextClip.transform, x: 400, y: 400, width: 300, height: 120 },
+        textStyle: {
+          ...sampleTextClip.textStyle!,
+          text: 'Incomplete thought trailing with...',
+          fontSize: 13,
+        },
+      },
+      // Overlapping text box right on top of clip_tiny_incomplete
+      {
+        ...sampleTextClip,
+        id: 'clip_overlap',
+        sceneId: s0.id,
+        track: 'V4' as const,
+        name: 'Overlapping Box',
+        startTime: s0.startTime,
+        duration: s0.duration,
+        transform: { ...sampleTextClip.transform, x: 410, y: 405, width: 300, height: 120 },
+        textStyle: {
+          ...sampleTextClip.textStyle!,
+          text: 'This box collides directly over Tiny Clipped text.',
+          fontSize: 24,
+        },
+      },
+      // Missing media asset
+      {
+        ...sampleTextClip,
+        id: 'clip_missing_img',
+        sceneId: s0.id,
+        type: 'image' as const,
+        track: 'V2' as const,
+        name: 'Broken Illustration',
+        assetId: 'asset_does_not_exist',
+        textStyle: undefined,
+        startTime: s0.startTime,
+        duration: 4,
+        transform: { ...sampleTextClip.transform, x: 1400, y: 500, width: 400, height: 300 },
+      },
+    ],
+  };
+
+  const report = checkProjectSlideQuality(brokenProject, {});
+  const categories = new Set(report.issues.map((i) => i.category));
+  assert.ok(
+    report.errorCount >= 2,
+    `Expected >= 2 errors (empty + missing asset), got ${report.errorCount}: ${JSON.stringify(report.issues)}`,
+  );
+  assert.ok(categories.has('empty-slide'), 'Should flag empty-slide');
+  assert.ok(categories.has('incomplete-sentence'), 'Should flag incomplete-sentence');
+  assert.ok(categories.has('tiny-text'), 'Should flag tiny-text');
+  assert.ok(categories.has('element-overlap'), 'Should flag element-overlap');
+  assert.ok(categories.has('missing-asset'), 'Should flag missing-asset');
+});
+
+test('Acoustic pause alignment & ttsMeta.segments preserve silent MCQ gaps and timeline trims', () => {
+  const sr = 16000;
+  // Create a 6s PCM signal with Burst 1 at [0.1s..1.4s], silence gap [1.4s..3.2s], Burst 2 at [3.2s..5.8s]
+  const pcm = new Float32Array(sr * 6);
+  for (let i = Math.floor(0.1 * sr); i < Math.floor(1.4 * sr); i++) {
+    pcm[i] = 0.4 * Math.sin((2 * Math.PI * 180 * i) / sr);
+  }
+  for (let i = Math.floor(3.2 * sr); i < Math.floor(5.8 * sr); i++) {
+    pcm[i] = 0.4 * Math.sin((2 * Math.PI * 195 * i) / sr);
+  }
+
+  const aligned = buildEnergyAlignedSegmentsFromPcm(
+    pcm,
+    sr,
+    'Short question? Now explanation explains everything clearly in full detail!',
+  );
+  assert.equal(aligned.length, 2);
+  // First segment ends near the 1.4s..3.2s silence dip instead of drifting late; second starts cleanly on burst 2
+  assert.ok(
+    aligned[0].endOffsetSec <= 2.6,
+    `Expected phrase 1 boundary snapped near silence dip (<= 2.6s), got ${aligned[0].endOffsetSec}`,
+  );
+  assert.ok(
+    aligned[1].startOffsetSec >= aligned[0].endOffsetSec - 0.05 && aligned[1].endOffsetSec >= 5.5,
+    `Expected phrase 2 aligned onto burst 2, got ${JSON.stringify(aligned[1])}`,
+  );
+
+  // Verify A1 ttsMeta.segments preserves a 15-second silent countdown window + trimStart offset
+  const basePlan = generateSlidesOfflineHeuristic({
+    rawText: SAMPLE_TEXT,
+    paperTheme: 'clean',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+  const baseProj = buildProjectFromDeckPlan({
+    plan: basePlan,
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    interSlidePauseSec: 0.5,
+  });
+  const s0 = baseProj.scenes[0];
+  s0.startTime = 0;
+  s0.duration = 25;
+  const anchoredProject = {
+    ...baseProj,
+    scenes: [s0],
+    clips: [
+      ...baseProj.clips.filter((c) => c.sceneId === s0.id && c.type !== 'audio'),
+      {
+        id: 'clip_a1_anchored',
+        trackId: 'A1' as const,
+        sceneId: s0.id,
+        type: 'audio' as const,
+        name: 'Anchored Voice',
+        startTime: 0,
+        duration: 24,
+        trimStart: 0.5,
+        transform: { x: 0, y: 0, width: 100, height: 100, scale: 1, rotation: 0, opacity: 1, crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+        effects: { blur: 0, brightness: 100, contrast: 100, saturation: 100, grayscale: 0, shadow: false, shadowColor: '#000', shadowBlur: 0, frameDecoration: 'none' as const },
+        animation: { preset: 'none' as const, duration: 0, easing: 'linear' as const },
+        keyframes: [],
+        audio: { volume: 1, fadeIn: 0, fadeOut: 0, muted: false, loop: false },
+        ttsMeta: {
+          text: 'Question stage ends early. Answer Reveal starts after countdown!',
+          voiceId: 'en_US-hfc_female-medium',
+          engine: 'piper-onnx' as const,
+          generatedAt: Date.now(),
+          segments: [
+            { text: 'Question stage ends early.', startOffsetSec: 0.5, endOffsetSec: 4.5 },
+            { text: 'Answer Reveal starts after countdown!', startOffsetSec: 20.5, endOffsetSec: 23.5 },
+          ],
+        },
+      },
+    ],
+  };
+
+  const cues = buildTimedCaptionsForProject(anchoredProject);
+  assert.equal(cues.length, 2);
+  // trimStart=0.5 shifts 0.5..4.5 -> 0.0..4.0 and 20.5..23.5 -> 20.0..23.0
+  assert.equal(getActiveCaptionAtTime(cues, 2.0)?.text, 'Question stage ends early.');
+  assert.equal(getActiveCaptionAtTime(cues, 12.0), null, 'Silent countdown gap should have zero stale caption');
+  assert.equal(getActiveCaptionAtTime(cues, 21.0)?.text, 'Answer Reveal starts after countdown!');
+});
+
+test('planFastRenderSlices compresses a 1-hour (3600s, 108k frames) course via static plateau batching', () => {
+  const basePlan = generateSlidesOfflineHeuristic({
+    rawText: SAMPLE_TEXT,
+    paperTheme: 'spiral-dotgrid',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+  const tplProj = buildProjectFromDeckPlan({
+    plan: basePlan,
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    interSlidePauseSec: 0.5,
+  });
+
+  // Tile 240 x 15s scenes = exactly 3600s (1 hour = 108,000 frames @ 30fps)
+  const scenes1h = [];
+  const clips1h = [];
+  const cues1h = [];
+  const templateScene = tplProj.scenes[1] || tplProj.scenes[0];
+  const tplClips = tplProj.clips.filter((c) => c.sceneId === templateScene.id && c.type !== 'audio');
+
+  for (let i = 0; i < 240; i++) {
+    const start = i * 15;
+    const sid = `scene_hr_${i}`;
+    scenes1h.push({
+      ...templateScene,
+      id: sid,
+      order: i,
+      startTime: start,
+      duration: 15,
+    });
+    for (const tc of tplClips) {
+      clips1h.push({
+        ...tc,
+        id: `${tc.id}_${i}`,
+        sceneId: sid,
+        startTime: start + Math.max(0, tc.startTime - templateScene.startTime),
+        duration: Math.min(15, tc.duration),
+      });
+    }
+    for (let k = 0; k < 4; k++) {
+      cues1h.push({
+        id: `cap_hr_${i}_${k}`,
+        sceneId: sid,
+        startTime: start + k * 3.5,
+        endTime: start + k * 3.5 + 3.2,
+        text: `Slide ${i + 1} spoken sentence ${k + 1}.`,
+      });
+    }
+  }
+
+  const oneHourProj = {
+    ...tplProj,
+    scenes: scenes1h,
+    clips: clips1h,
+  };
+
+  const t0 = performance.now();
+  const plan = planFastRenderSlices(oneHourProj, cues1h, 30, 3600);
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(plan.totalTicks, 108_000);
+  assert.ok(plan.uniqueDraws < 25_000, `Expected massive canvas draw savings, got ${plan.uniqueDraws} draws`);
+  assert.ok(plan.compressionRatio >= 4, `Expected >= 4x frame compression, got ${plan.compressionRatio}x`);
+  assert.ok(elapsedMs < 800, `1-hour slice planning should take <800ms, took ${elapsedMs.toFixed(1)}ms`);
+
+  const coveredDuration = plan.slices.reduce((acc, s) => acc + s.durationSec, 0);
+  assert.ok(Math.abs(coveredDuration - 3600) < 0.1, `Covered duration ${coveredDuration} should equal 3600s`);
 });

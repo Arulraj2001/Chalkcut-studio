@@ -27,7 +27,10 @@ export type DomainDiagramId =
   | 'india-geo-map'
   | 'polity-structure'
   | 'economy-flow'
-  | 'environment-cycle';
+  | 'environment-cycle'
+  | 'number-series-arcs'
+  | 'percentage-ratio-bar'
+  | 'indian-history-scroll';
 
 const DIAGRAM_SVGS: Record<DomainDiagramId, () => string> = {
   'cpu-architecture': () => `
@@ -492,6 +495,73 @@ const DIAGRAM_SVGS: Record<DomainDiagramId, () => string> = {
       <text x="320" y="352" text-anchor="middle" fill="#0F172A" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">Soil Nutrients</text>
     </svg>
   `,
+
+  'number-series-arcs': () => `
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" fill="none">
+      <rect width="640" height="420" rx="20" fill="#FAF5FF" stroke="#6D28D9" stroke-width="3"/>
+      <text x="320" y="52" text-anchor="middle" fill="#5B21B6" font-family="Plus Jakarta Sans, sans-serif" font-size="22" font-weight="800">NUMBER SERIES · DIFFERENCE PATTERN</text>
+      <rect x="44" y="180" width="90" height="72" rx="14" fill="#FFFFFF" stroke="#6D28D9" stroke-width="3"/>
+      <rect x="164" y="180" width="90" height="72" rx="14" fill="#FFFFFF" stroke="#6D28D9" stroke-width="3"/>
+      <rect x="284" y="180" width="90" height="72" rx="14" fill="#FFFFFF" stroke="#6D28D9" stroke-width="3"/>
+      <rect x="404" y="180" width="90" height="72" rx="14" fill="#FFFFFF" stroke="#6D28D9" stroke-width="3"/>
+      <rect x="524" y="180" width="84" height="72" rx="14" fill="#FEF3C7" stroke="#D97706" stroke-width="4"/>
+      <text x="89" y="224" text-anchor="middle" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="24" font-weight="800">T1</text>
+      <text x="209" y="224" text-anchor="middle" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="24" font-weight="800">T2</text>
+      <text x="329" y="224" text-anchor="middle" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="24" font-weight="800">T3</text>
+      <text x="449" y="224" text-anchor="middle" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="24" font-weight="800">T4</text>
+      <text x="566" y="224" text-anchor="middle" fill="#B45309" font-family="JetBrains Mono, monospace" font-size="28" font-weight="800">?</text>
+      <path d="M89 178 Q149 112 209 178" stroke="#2563EB" stroke-width="3.5" fill="none"/>
+      <path d="M209 178 Q269 112 329 178" stroke="#2563EB" stroke-width="3.5" fill="none"/>
+      <path d="M329 178 Q389 112 449 178" stroke="#2563EB" stroke-width="3.5" fill="none"/>
+      <path d="M449 178 Q507 112 566 178" stroke="#DC2626" stroke-width="4" stroke-dasharray="6 5" fill="none"/>
+      <text x="149" y="130" text-anchor="middle" fill="#1D4ED8" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">+d₁ / ×r</text>
+      <text x="269" y="130" text-anchor="middle" fill="#1D4ED8" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">+d₂ / ×r</text>
+      <text x="389" y="130" text-anchor="middle" fill="#1D4ED8" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">+d₃ / ×r</text>
+      <text x="507" y="130" text-anchor="middle" fill="#DC2626" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">Next Step</text>
+      <rect x="80" y="294" width="480" height="74" rx="14" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2.5"/>
+      <text x="320" y="326" text-anchor="middle" fill="#4C1D95" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">Check 1st Difference → 2nd Difference → Squares / Cubes / Primes</text>
+      <text x="320" y="352" text-anchor="middle" fill="#6D28D9" font-family="DM Sans, sans-serif" font-size="14" font-weight="600">Look for steady growth vs sudden multiplication jumps</text>
+    </svg>
+  `,
+
+  'percentage-ratio-bar': () => `
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" fill="none">
+      <rect width="640" height="420" rx="20" fill="#F0F9FF" stroke="#0284C7" stroke-width="3"/>
+      <text x="320" y="52" text-anchor="middle" fill="#0369A1" font-family="Plus Jakarta Sans, sans-serif" font-size="22" font-weight="800">PERCENTAGE BASE 100 · RATIO VISUAL</text>
+      <rect x="64" y="96" width="512" height="58" rx="12" fill="#E0F2FE" stroke="#0284C7" stroke-width="3"/>
+      <rect x="64" y="96" width="384" height="58" rx="12" fill="#0284C7"/>
+      <text x="256" y="132" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, sans-serif" font-size="20" font-weight="800">75% = 3/4 (Part)</text>
+      <text x="512" y="132" text-anchor="middle" fill="#0369A1" font-family="Plus Jakarta Sans, sans-serif" font-size="18" font-weight="800">25% Gap</text>
+      <rect x="64" y="190" width="236" height="90" rx="14" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="2.5"/>
+      <text x="182" y="226" text-anchor="middle" fill="#0369A1" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">10% = 1/10 · 20% = 1/5</text>
+      <text x="182" y="256" text-anchor="middle" fill="#0F172A" font-family="DM Sans, sans-serif" font-size="14" font-weight="600">25% = 1/4 · 50% = 1/2</text>
+      <rect x="340" y="190" width="236" height="90" rx="14" fill="#FEF3C7" stroke="#D97706" stroke-width="2.5"/>
+      <text x="458" y="226" text-anchor="middle" fill="#92400E" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">% Change = (Diff / Base) × 100</text>
+      <text x="458" y="256" text-anchor="middle" fill="#78350F" font-family="DM Sans, sans-serif" font-size="14" font-weight="600">Successive: a + b + (ab / 100)</text>
+      <rect x="104" y="308" width="432" height="68" rx="14" fill="#DCFCE7" stroke="#16A34A" stroke-width="2.5"/>
+      <text x="320" y="348" text-anchor="middle" fill="#14532D" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">Always calculate Profit / Loss % on Cost Price (CP) = 100%</text>
+    </svg>
+  `,
+
+  'indian-history-scroll': () => `
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" fill="none">
+      <rect width="640" height="420" rx="20" fill="#FFFBEB" stroke="#B45309" stroke-width="3"/>
+      <text x="320" y="54" text-anchor="middle" fill="#9A3412" font-family="Plus Jakarta Sans, sans-serif" font-size="22" font-weight="800">INDIAN HISTORY · CHRONOLOGICAL ERAS</text>
+      <line x1="66" y1="210" x2="574" y2="210" stroke="#B45309" stroke-width="6" stroke-linecap="round"/>
+      <circle cx="130" cy="210" r="18" fill="#FEF3C7" stroke="#B45309" stroke-width="4"/>
+      <circle cx="320" cy="210" r="18" fill="#FFEDD5" stroke="#EA580C" stroke-width="4"/>
+      <circle cx="510" cy="210" r="18" fill="#DCFCE7" stroke="#15803D" stroke-width="4"/>
+      <rect x="44" y="102" width="172" height="78" rx="14" fill="#FFFFFF" stroke="#B45309" stroke-width="2.5"/>
+      <text x="130" y="134" text-anchor="middle" fill="#9A3412" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">ANCIENT INDIA</text>
+      <text x="130" y="160" text-anchor="middle" fill="#475569" font-family="DM Sans, sans-serif" font-size="13">Indus · Vedic · Maurya · Gupta</text>
+      <rect x="234" y="250" width="172" height="78" rx="14" fill="#FFFFFF" stroke="#EA580C" stroke-width="2.5"/>
+      <text x="320" y="282" text-anchor="middle" fill="#C2410C" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">MEDIEVAL INDIA</text>
+      <text x="320" y="308" text-anchor="middle" fill="#475569" font-family="DM Sans, sans-serif" font-size="13">Sultanate · Bhakti · Mughals</text>
+      <rect x="424" y="102" width="172" height="78" rx="14" fill="#FFFFFF" stroke="#15803D" stroke-width="2.5"/>
+      <text x="510" y="134" text-anchor="middle" fill="#166534" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">MODERN &amp; 1947</text>
+      <text x="510" y="160" text-anchor="middle" fill="#475569" font-family="DM Sans, sans-serif" font-size="13">1857 · Gandhi · Constitution</text>
+    </svg>
+  `,
 };
 
 export function selectDomainDiagramForSlide(
@@ -521,6 +591,9 @@ export function selectDomainDiagramForSlide(
   }
 
   if (subject === 'reasoning') {
+    if (/\bseries\b|\bmissing number\b|\balpha.?numeric\b|\bsequence\b|\bprogression\b/.test(combined)) {
+      return 'number-series-arcs';
+    }
     if (/\bcircle\b|\bcircular\b|\bsquare\b|\bseating\b/.test(combined)) return 'seating-circle';
     if (/\bfloor\b|\bflat\b|\bpuzzle\b|\bbox\b|\bdesignation\b/.test(combined)) return 'seating-floor';
     if (/\bsyllogism\b|\bonly a few\b|\bvenn\b|\bsome a\b|\ball a\b/.test(combined)) return 'syllogism-venn';
@@ -540,18 +613,25 @@ export function selectDomainDiagramForSlide(
   }
 
   if (subject === 'quantitative') {
+    if (/\bseries\b|\bsequence\b|\bmissing number\b|\bpattern\b/.test(combined)) return 'number-series-arcs';
+    if (/\bprofit\b|\bloss\b|\bdiscount\b|\bmarked price\b|\bcost price\b/.test(combined)) {
+      return 'profit-loss-chain';
+    }
+    if (/\bpercent\b|%|\bratio\b|\bproportion\b|\binterest\b|\baverage\b/.test(combined)) {
+      return 'percentage-ratio-bar';
+    }
     if (/\bquadratic\b|\broots\b|\bequation\b/.test(combined)) return 'quadratic-roots';
     if (/\bspeed\b|\bdistance\b|\btrain\b|\bboat\b|\bstream\b/.test(combined)) return 'tsd-vector';
     if (/\bmensuration\b|\bcone\b|\bcylinder\b|\bsphere\b|\bvolume\b|\barea\b/.test(combined)) {
       return 'mensuration-solids';
     }
-    if (/\bprofit\b|\bloss\b|\bdiscount\b|\bmarked price\b|\bcost price\b/.test(combined)) {
-      return 'profit-loss-chain';
-    }
-    return null;
+    return 'percentage-ratio-bar';
   }
 
   if (subject === 'general-awareness') {
+    if (/\bhistory\b|\bmurya\b|\bmaurya\b|\bmughal\b|\bharappa\b|\bgandhi\b|\b1857\b|\b1947\b|\bdynasty\b|\bancient\b|\bmedieval\b|\bempire\b|\bfreedom\b/.test(combined)) {
+      return 'indian-history-scroll';
+    }
     if (/\bconstitution\b|\bpolity\b|\bparliament\b|\barticle\b|\bexecutive\b|\bjudiciary\b/.test(combined)) {
       return 'polity-structure';
     }

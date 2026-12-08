@@ -23,6 +23,7 @@ import type {
   McqStageFlags,
   McqThemeId,
   SubjectDomain,
+  TtsTimedSegment,
 } from '../../types/project';
 import { extractTextFromDocumentFile } from '../../engine/pdfTextExtractor';
 import {
@@ -245,7 +246,7 @@ export const McqCreatorModal: React.FC<McqCreatorModalProps> = ({ open, onClose 
     };
 
     const sceneAudios: SynthesizedMcqSceneAudio[] = [];
-    let summaryNarration: { blob: Blob; duration: number; voiceId: string } | undefined;
+    let summaryNarration: { blob: Blob; duration: number; voiceId: string; segments?: TtsTimedSegment[] } | undefined;
 
     if (!skipTts) {
       setBuildingAudio(true);
@@ -296,6 +297,7 @@ export const McqCreatorModal: React.FC<McqCreatorModalProps> = ({ open, onClose 
             blob: sumRes.blob,
             duration: sumRes.duration,
             voiceId,
+            segments: sumRes.segments,
           };
         }
       } catch (err) {

@@ -255,12 +255,23 @@ export interface AudioSettings {
   loop: boolean;
 }
 
+export interface TtsTimedSegment {
+  /** Clean display text for this spoken clause/sentence */
+  text: string;
+  /** Exact relative start offset in seconds from audio clip start (t = 0 of asset) */
+  startOffsetSec: number;
+  /** Exact relative end offset in seconds from audio clip start (t = 0 of asset) */
+  endOffsetSec: number;
+}
+
 export interface TtsMetadata {
   text: string;
   voiceId: string;
   engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
   generatedAt: number;
   speakingSpeed?: number;
+  /** Exact acoustic phrase timings captured during TTS synthesis for drift-free captions */
+  segments?: TtsTimedSegment[];
 }
 
 export interface TransitionConfig {

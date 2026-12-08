@@ -10,6 +10,8 @@ export type ProsodyBeatRole = 'heading' | 'emphasis' | 'warning' | 'question' | 
 
 export interface ProsodicBeat {
   text: string;
+  /** Unexpanded display wording (without ** emphasis markers or acronym spacing) for aligned captions */
+  displayText?: string;
   role: ProsodyBeatRole;
   /** Relative speaking speed multiplier inside ONNX length_scale (1 = neutral, <1 slower/weightier). */
   speedMultiplier: number;
@@ -249,6 +251,12 @@ export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): Proso
           pauseAfterMs = 135;
         }
 
+        const displayClean = sent
+          .replace(/\*{1,3}([^*]+)\*{1,3}/g, '$1')
+          .replace(/\*+/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
         // Prevent short-utterance VITS clipping by merging ultra-short non-heading connectors
         const prev = beats[beats.length - 1];
         if (
@@ -259,10 +267,12 @@ export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): Proso
           prev.text.length + trimmed.length < 240
         ) {
           prev.text = `${prev.text} ${trimmed}`.trim();
+          prev.displayText = `${prev.displayText ?? prev.text} ${displayClean}`.trim();
           prev.pauseAfterMs = pauseAfterMs;
         } else {
           beats.push({
             text: normalizedForPiperEnd(trimmed),
+            displayText: displayClean || trimmed,
             role,
             speedMultiplier,
             emphasisGainDb,

@@ -1,4 +1,5 @@
-import type { Project } from '../types/project';
+import type { Clip, Project } from '../types/project';
+import { estimateSpokenWeight } from './piperTtsEngine';
 
 export interface TimedCaptionCue {
   id: string;
@@ -12,7 +13,14 @@ export interface TimedCaptionCue {
  * Splits a narration script (English, Hindi, or Tamil) into readable 1-2 line caption cues.
  */
 export function splitCaptionChunks(script: string, maxChars = 54): string[] {
-  const clean = script.replace(/\s+/g, ' ').trim();
+  // Strip TTS markdown emphasis cues (**term**, *term*, __term__, `code`) so captions stay clean
+  const clean = script
+    .replace(/\*{1,3}([^*]+)\*{1,3}/g, '$1')
+    .replace(/\*+/g, '')
+    .replace(/_{1,2}([^_]+)_{1,2}/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return [];
 
   // Prefer sentence boundaries first so brief transitions ("First,", "Next,") stay attached to their clause
@@ -70,39 +78,100 @@ export function splitCaptionChunks(script: string, maxChars = 54): string[] {
 }
 
 /**
- * Generates timed subtitle cues synced directly to each scene's A1 narration clip
- * (or scene narrationScript timing when no audio clip is attached yet).
+ * Generates timed subtitle cues synced directly to each scene's A1 narration clip(s).
+ * Prioritizes sample-exact acoustic beat/clause timestamps recorded on `ttsMeta.segments`
+ * (respecting timeline trims/offsets and silent countdown windows in MCQ scenes), and
+ * falls back to syllable/acronym-weighted pacing when segments aren't attached.
  */
 export function buildTimedCaptionsForProject(project: Project): TimedCaptionCue[] {
   const cues: TimedCaptionCue[] = [];
-  const a1AudioByScene = new Map<string, { startTime: number; duration: number; text?: string }>();
+  const a1ClipsByScene = new Map<string, Clip[]>();
 
   for (const clip of project.clips) {
     if (clip.type === 'audio' && clip.trackId === 'A1' && clip.sceneId) {
-      a1AudioByScene.set(clip.sceneId, {
-        startTime: clip.startTime,
-        duration: clip.duration,
-        text: clip.ttsMeta?.text,
-      });
+      const list = a1ClipsByScene.get(clip.sceneId) ?? [];
+      list.push(clip);
+      a1ClipsByScene.set(clip.sceneId, list);
     }
   }
 
   for (const scene of project.scenes) {
-    const audioAnchor = a1AudioByScene.get(scene.id);
-    const script = (audioAnchor?.text || scene.narrationScript || scene.notes || '').trim();
+    const audioClips = (a1ClipsByScene.get(scene.id) ?? []).slice().sort((a, b) => a.startTime - b.startTime);
+
+    // 1. Acoustic segment-anchored path (zero cumulative drift + preserves silent gaps like MCQ timers)
+    const anchoredClips = audioClips.filter((c) => (c.ttsMeta?.segments?.length ?? 0) > 0);
+    if (anchoredClips.length > 0) {
+      for (const ac of anchoredClips) {
+        const trimStart = Math.max(0, ac.trimStart ?? 0);
+        const clipStart = ac.startTime;
+        const clipEnd = Math.min(scene.startTime + scene.duration - 0.04, ac.startTime + ac.duration);
+        const rawSegs = ac.ttsMeta?.segments ?? [];
+
+        // Group adjacent micro-segments (e.g. inline **emphasis** spans separated by short gaps)
+        const grouped: Array<{ text: string; startSec: number; endSec: number }> = [];
+        for (const seg of rawSegs) {
+          const cleanTxt = splitCaptionChunks(seg.text, 200).join(' ');
+          if (!cleanTxt) continue;
+          const relStart = seg.startOffsetSec - trimStart;
+          const relEnd = seg.endOffsetSec - trimStart;
+          const absStart = Math.max(clipStart, clipStart + relStart);
+          const absEnd = Math.min(clipEnd, clipStart + relEnd);
+          if (absEnd <= clipStart + 0.05 || absStart >= clipEnd - 0.05) continue;
+
+          const prev = grouped[grouped.length - 1];
+          const gap = prev ? absStart - prev.endSec : 999;
+          if (prev && gap >= -0.05 && gap < 0.28 && `${prev.text} ${cleanTxt}`.length <= 54) {
+            prev.text = `${prev.text} ${cleanTxt}`;
+            prev.endSec = Math.max(prev.endSec, absEnd);
+          } else {
+            grouped.push({ text: cleanTxt, startSec: absStart, endSec: Math.max(absStart + 0.25, absEnd) });
+          }
+        }
+
+        grouped.forEach((grp, gIdx) => {
+          const subChunks = splitCaptionChunks(grp.text, 54);
+          const subWeights = subChunks.map((t) => estimateSpokenWeight(t));
+          const sumW = subWeights.reduce((a, b) => a + b, 0) || 1;
+          const grpDur = Math.max(0.25, grp.endSec - grp.startSec);
+          let subCursor = grp.startSec;
+
+          subChunks.forEach((chunkTxt, sIdx) => {
+            const share = (subWeights[sIdx] / sumW) * grpDur;
+            const sTime = Number(subCursor.toFixed(3));
+            const nextAnchorEnd = gIdx < grouped.length - 1 && sIdx === subChunks.length - 1
+              ? Math.min(grp.endSec, grouped[gIdx + 1].startSec)
+              : subCursor + share;
+            const eTime = Number(Math.max(sTime + 0.22, Math.min(clipEnd, nextAnchorEnd)).toFixed(3));
+            cues.push({
+              id: `cap_${scene.id}_${ac.id}_${gIdx}_${sIdx}`,
+              sceneId: scene.id,
+              startTime: sTime,
+              endTime: eTime,
+              text: chunkTxt,
+            });
+            subCursor += share;
+          });
+        });
+      }
+      continue;
+    }
+
+    // 2. Fallback syllable-weighted distribution when A1 audio has no segment ledger yet
+    const primaryAudio = audioClips[0];
+    const script = (primaryAudio?.ttsMeta?.text || scene.narrationScript || scene.notes || '').trim();
     if (!script) continue;
 
     const chunks = splitCaptionChunks(script, 54);
     if (chunks.length === 0) continue;
 
-    const windowStart = Math.max(scene.startTime, audioAnchor?.startTime ?? scene.startTime);
+    const windowStart = Math.max(scene.startTime, primaryAudio?.startTime ?? scene.startTime);
     const fallbackVoiceDur = Math.max(1.2, scene.duration - (scene.narrationPauseAfter ?? 0));
     const windowDur = Math.max(
       0.8,
-      Math.min(scene.startTime + scene.duration - windowStart - 0.08, audioAnchor?.duration ?? fallbackVoiceDur),
+      Math.min(scene.startTime + scene.duration - windowStart - 0.08, primaryAudio?.duration ?? fallbackVoiceDur),
     );
 
-    const weights = chunks.map((c) => Math.max(4, c.replace(/\s+/g, '').length));
+    const weights = chunks.map((c) => estimateSpokenWeight(c));
     const totalWeight = weights.reduce((a, b) => a + b, 0);
 
     let cursor = windowStart;
@@ -121,6 +190,13 @@ export function buildTimedCaptionsForProject(project: Project): TimedCaptionCue[
       });
       cursor += share;
     });
+  }
+
+  // Enforce strictly monotonic non-overlapping cue boundaries across scenes
+  for (let i = 0; i < cues.length - 1; i++) {
+    if (cues[i].endTime > cues[i + 1].startTime) {
+      cues[i].endTime = Number(Math.max(cues[i].startTime + 0.15, cues[i + 1].startTime - 0.005).toFixed(3));
+    }
   }
 
   return cues;

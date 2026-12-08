@@ -32,7 +32,7 @@ export const NotebookBackdrop: React.FC<{
   defaultBg: string;
   width: number;
   height: number;
-}> = ({ scene, defaultBg, width, height }) => {
+}> = React.memo(({ scene, defaultBg, width, height }) => {
   const theme = scene?.paperTheme ?? 'clean';
   const baseBg =
     scene?.backgroundColor && scene.backgroundColor !== '#FFFFFF'
@@ -174,7 +174,8 @@ export const NotebookBackdrop: React.FC<{
       )}
     </AbsoluteFill>
   );
-};
+});
+NotebookBackdrop.displayName = 'NotebookBackdrop';
 
 export const SketchShapeRenderer: React.FC<{
   clip: Clip;
@@ -1007,6 +1008,22 @@ export const SketchShapeRenderer: React.FC<{
     const rCount = Math.max(1, rows.length);
     const cCount = Math.max(1, rows[0]?.length ?? 1);
     const pad = 8;
+    const cellW = Math.max(60, (w - pad * 2) / cCount - 24);
+    const cellH = Math.max(32, (h - pad * 2) / rCount - 12);
+    // Compute uniform readable body & header font sizes that never overflow or collide across rows
+    const longestBodyLen = rows
+      .slice(1)
+      .flat()
+      .reduce((mx, cell) => Math.max(mx, String(cell || '').length), 10);
+    const baseCap = Math.min(30, Math.max(18, Math.round(cellH * 0.28)));
+    let bodyFontPx = baseCap;
+    while (bodyFontPx > 17) {
+      const charsPerLine = Math.max(8, cellW / (bodyFontPx * 0.52));
+      const estLines = Math.max(1, Math.ceil(longestBodyLen / charsPerLine));
+      if (estLines * bodyFontPx * 1.24 <= cellH * 0.88) break;
+      bodyFontPx -= 1;
+    }
+    const headerFontPx = Math.min(34, Math.max(bodyFontPx + 2, Math.round(cellH * 0.30)));
     return (
       <div style={{ position: 'relative', width: '100%', height: '100%' }}>
         <svg viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}>
@@ -1036,8 +1053,8 @@ export const SketchShapeRenderer: React.FC<{
             right: pad,
             bottom: pad,
             display: 'grid',
-            gridTemplateRows: `repeat(${rCount}, 1fr)`,
-            gridTemplateColumns: `repeat(${cCount}, 1fr)`,
+            gridTemplateRows: `repeat(${rCount}, minmax(0, 1fr))`,
+            gridTemplateColumns: `repeat(${cCount}, minmax(0, 1fr))`,
           }}
         >
           {rows.map((row, rIdx) =>
@@ -1048,14 +1065,17 @@ export const SketchShapeRenderer: React.FC<{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: cIdx === cCount - 1 && rIdx > 0 ? 'flex-start' : 'center',
+                  minWidth: 0,
+                  minHeight: 0,
                   padding: '6px 14px',
                   fontFamily: '"Patrick Hand", "Kalam", cursive',
-                  fontSize: Math.max(16, Math.round(h / (rCount * 2.55))),
+                  fontSize: rIdx === 0 ? headerFontPx : bodyFontPx,
                   fontWeight: rIdx === 0 ? 700 : 500,
                   color: rIdx === 0 ? (meta?.tableHeaderColor ?? '#1D4ED8') : '#0F172A',
                   textAlign: cIdx === cCount - 1 && rIdx > 0 ? 'left' : 'center',
-                  lineHeight: 1.2,
+                  lineHeight: 1.18,
                   overflow: 'hidden',
+                  wordBreak: 'break-word',
                 }}
               >
                 {cell}
