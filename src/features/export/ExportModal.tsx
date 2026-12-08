@@ -24,6 +24,7 @@ import {
   type ExportResolution,
 } from '../../engine/exportEngine';
 import { formatDurationShort, getProjectDuration, secondsToFrames } from '../../engine/timelineMath';
+import { buildTimedCaptionsForProject, exportCaptionsToSrt } from '../../engine/captionEngine';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface ExportModalProps {
@@ -558,6 +559,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
                 className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const cues = buildTimedCaptionsForProject(project);
+                  if (cues.length === 0) return;
+                  const blob = new Blob([exportCaptionsToSrt(cues)], { type: 'text/plain;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${project.name.replace(/[^a-z0-9_-]+/gi, '_') || 'captions'}.srt`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                disabled={buildTimedCaptionsForProject(project).length === 0}
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download .SRT</span>
               </button>
               <button
                 type="button"

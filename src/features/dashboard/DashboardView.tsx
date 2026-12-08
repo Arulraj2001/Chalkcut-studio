@@ -5,6 +5,7 @@ import {
   Film,
   FolderOpen,
   HardDrive,
+  ListChecks,
   NotebookPen,
   Pencil,
   Plus,
@@ -19,6 +20,7 @@ import { PROJECT_TEMPLATES } from '../../data/templates';
 import { useEditorStore } from '../../store/useEditorStore';
 import { CreateProjectModal } from './CreateProjectModal';
 import { CreateFromTextModal } from '../text-to-video/CreateFromTextModal';
+import { McqCreatorModal } from '../mcq/McqCreatorModal';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface DashboardViewProps {
@@ -90,6 +92,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
   const [templateCategory, setTemplateCategory] = useState<string>('All');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [textModalOpen, setTextModalOpen] = useState(false);
+  const [mcqModalOpen, setMcqModalOpen] = useState(false);
   const [createModalTemplateId, setCreateModalTemplateId] = useState<string | undefined>(undefined);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -164,6 +167,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setMcqModalOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ListChecks className="h-4 w-4" />
+              <span>Create MCQ Video</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTextModalOpen(true)}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
             >
@@ -206,6 +217,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMcqModalOpen(true)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 transition-colors whitespace-nowrap"
+              >
+                <ListChecks className="h-4 w-4" />
+                <span>Create MCQ Video</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setTextModalOpen(true)}
@@ -517,6 +536,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
         }}
       />
       <CreateFromTextModal open={textModalOpen} onClose={() => setTextModalOpen(false)} />
+      <McqCreatorModal open={mcqModalOpen} onClose={() => setMcqModalOpen(false)} />
     </div>
   );
 };

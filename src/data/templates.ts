@@ -131,6 +131,126 @@ export const EDUCATIONAL_ILLUSTRATIONS: BuiltInIllustration[] = [
       </svg>
     `),
   },
+  {
+    id: 'ill_cpu',
+    name: 'CPU & Hardware Bus',
+    category: 'science',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <rect x="64" y="64" width="112" height="112" rx="16" fill="#CCFBF1" stroke="#0F766E" stroke-width="7"/>
+        <rect x="88" y="88" width="64" height="64" rx="8" fill="#FFFFFF" stroke="#0D9488" stroke-width="4"/>
+        <text x="120" y="128" text-anchor="middle" fill="#115E59" font-family="sans-serif" font-size="24" font-weight="800">CPU</text>
+        <path d="M90 36V64M120 36V64M150 36V64M90 176V204M120 176V204M150 176V204M36 90H64M36 120H64M36 150H64M176 90H204M176 120H204M176 150H204" stroke="#0F766E" stroke-width="7" stroke-linecap="round"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_network',
+    name: 'Network Nodes',
+    category: 'science',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <line x1="120" y1="62" x2="60" y2="176" stroke="#2563EB" stroke-width="6"/>
+        <line x1="120" y1="62" x2="180" y2="176" stroke="#2563EB" stroke-width="6"/>
+        <line x1="60" y1="176" x2="180" y2="176" stroke="#0D9488" stroke-width="6"/>
+        <circle cx="120" cy="62" r="26" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="6"/>
+        <circle cx="60" cy="176" r="24" fill="#CCFBF1" stroke="#0F766E" stroke-width="6"/>
+        <circle cx="180" cy="176" r="24" fill="#FEF3C7" stroke="#D97706" stroke-width="6"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_shield',
+    name: 'Cyber Defense Shield',
+    category: 'science',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <path d="M120 32L196 64V124C196 168 162 200 120 214C78 200 44 168 44 124V64L120 32Z" fill="#DCFCE7" stroke="#16A34A" stroke-width="7" stroke-linejoin="round"/>
+        <path d="M90 122L112 144L154 98" stroke="#15803D" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_grammar',
+    name: 'Grammar Sentence Tag',
+    category: 'general',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <rect x="28" y="88" width="184" height="58" rx="14" fill="#EEF2FF" stroke="#4338CA" stroke-width="6"/>
+        <rect x="44" y="42" width="66" height="32" rx="16" fill="#FDE68A" stroke="#D97706" stroke-width="4"/>
+        <text x="77" y="64" text-anchor="middle" fill="#78350F" font-family="sans-serif" font-size="14" font-weight="800">NOUN</text>
+        <rect x="128" y="42" width="68" height="32" rx="16" fill="#DCFCE7" stroke="#16A34A" stroke-width="4"/>
+        <text x="162" y="64" text-anchor="middle" fill="#14532D" font-family="sans-serif" font-size="14" font-weight="800">VERB</text>
+        <text x="120" y="124" text-anchor="middle" fill="#312E81" font-family="sans-serif" font-size="22" font-weight="800">A + B</text>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_compass',
+    name: 'Logic & Direction Compass',
+    category: 'math',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <circle cx="120" cy="120" r="84" fill="#FFFBEB" stroke="#B45309" stroke-width="7"/>
+        <polygon points="120,48 138,120 120,104 102,120" fill="#DC2626"/>
+        <polygon points="120,192 138,120 120,136 102,120" fill="#334155"/>
+        <text x="120" y="42" text-anchor="middle" fill="#DC2626" font-family="sans-serif" font-size="18" font-weight="800">N</text>
+        <text x="120" y="220" text-anchor="middle" fill="#334155" font-family="sans-serif" font-size="18" font-weight="800">S</text>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_venn',
+    name: 'Syllogism Venn',
+    category: 'math',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <circle cx="94" cy="120" r="58" fill="#DBEAFE" fill-opacity="0.7" stroke="#2563EB" stroke-width="6"/>
+        <circle cx="146" cy="120" r="58" fill="#FDE68A" fill-opacity="0.65" stroke="#D97706" stroke-width="6"/>
+        <text x="72" y="126" text-anchor="middle" fill="#1E3A8A" font-family="sans-serif" font-size="20" font-weight="800">A</text>
+        <text x="168" y="126" text-anchor="middle" fill="#78350F" font-family="sans-serif" font-size="20" font-weight="800">B</text>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_formula',
+    name: 'Equation & Algebra',
+    category: 'math',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <rect x="28" y="54" width="184" height="132" rx="18" fill="#F5F3FF" stroke="#6D28D9" stroke-width="7"/>
+        <text x="120" y="128" text-anchor="middle" fill="#4C1D95" font-family="sans-serif" font-size="36" font-weight="800">x² + y</text>
+        <text x="120" y="160" text-anchor="middle" fill="#6D28D9" font-family="sans-serif" font-size="16" font-weight="700">SOLVE STEP BY STEP</text>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_polity',
+    name: 'Government & Pillars',
+    category: 'history',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <polygon points="120,38 36,84 204,84" fill="#FED7AA" stroke="#9A3412" stroke-width="6" stroke-linejoin="round"/>
+        <rect x="54" y="84" width="24" height="88" fill="#FFFFFF" stroke="#9A3412" stroke-width="5"/>
+        <rect x="108" y="84" width="24" height="88" fill="#FFFFFF" stroke="#9A3412" stroke-width="5"/>
+        <rect x="162" y="84" width="24" height="88" fill="#FFFFFF" stroke="#9A3412" stroke-width="5"/>
+        <rect x="34" y="172" width="172" height="24" rx="6" fill="#9A3412"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'ill_timeline',
+    name: 'Historical Timeline',
+    category: 'history',
+    dataUrl: svgToDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+        <line x1="28" y1="120" x2="212" y2="120" stroke="#9A3412" stroke-width="7" stroke-linecap="round"/>
+        <circle cx="58" cy="120" r="16" fill="#FEF3C7" stroke="#9A3412" stroke-width="5"/>
+        <circle cx="120" cy="120" r="16" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="5"/>
+        <circle cx="182" cy="120" r="16" fill="#DCFCE7" stroke="#15803D" stroke-width="5"/>
+      </svg>
+    `),
+  },
 ];
 
 export type SceneTemplateKind =
@@ -140,7 +260,8 @@ export type SceneTemplateKind =
   | 'steps'
   | 'comparison'
   | 'quiz'
-  | 'summary';
+  | 'summary'
+  | 'outro-cta';
 
 export interface SceneTemplateOption {
   kind: SceneTemplateKind;
@@ -157,6 +278,7 @@ export const SCENE_TEMPLATES: SceneTemplateOption[] = [
   { kind: 'comparison', name: 'Comparison Slide', description: 'Side-by-side two-column contrast', accent: '#D97706' },
   { kind: 'quiz', name: 'Quiz Slide', description: 'Question prompt with 3 answer choices', accent: '#DC2626' },
   { kind: 'summary', name: 'Summary Slide', description: 'Key takeaways checklist recap', accent: '#0F766E' },
+  { kind: 'outro-cta', name: 'Outro CTA (Like · Sub)', description: 'Closing Like, Subscribe & Comment screen', accent: '#DC2626' },
 ];
 
 export function makeTextClip(params: {
@@ -237,6 +359,7 @@ export function makeShapeClip(params: {
   strokeWidth?: number;
   borderRadius?: number;
   trackId?: 'V1' | 'V2' | 'V4';
+  sketchMeta?: NonNullable<Clip['shapeStyle']>['sketchMeta'];
 }): Clip {
   return {
     id: createId('clip'),
@@ -263,6 +386,7 @@ export function makeShapeClip(params: {
       stroke: params.stroke ?? '#cbd5e1',
       strokeWidth: params.strokeWidth ?? 0,
       borderRadius: params.borderRadius ?? 20,
+      sketchMeta: params.sketchMeta,
     },
     animation: { preset: 'fade', duration: 0.45, easing: 'ease-out' },
     effects: { ...DEFAULT_VISUAL_EFFECTS },
@@ -334,6 +458,7 @@ export function buildSceneFromTemplate(
     duration,
     backgroundColor: '#FFFFFF',
     backgroundAccent: accent,
+    layoutKind: kind === 'outro-cta' ? 'outro-cta' : undefined,
     transitionIn: { type: order === 0 ? 'none' : 'crossfade', duration: order === 0 ? 0 : 0.5 },
   };
 
@@ -777,6 +902,89 @@ export function buildSceneFromTemplate(
           color: '#334155',
           fontFamily: '"DM Sans", sans-serif',
           preset: 'slide-in',
+        }),
+      );
+      break;
+    }
+    case 'outro-cta': {
+      clips.push(
+        makeTextClip({
+          sceneId,
+          name: 'Outro Heading',
+          text: overrides?.heading ?? 'Thanks for Learning!',
+          startTime,
+          duration,
+          x: cx,
+          y: height * 0.2,
+          width: width * 0.8,
+          height: height * 0.14,
+          fontSize: fs(68),
+          color: '#0F172A',
+          preset: 'slide-in',
+        }),
+        makeTextClip({
+          sceneId,
+          name: 'Outro Subtitle',
+          text: overrides?.body ?? 'If this lesson helped you, support & keep practicing:',
+          startTime: startTime + 0.15,
+          duration: duration - 0.15,
+          x: cx,
+          y: height * 0.33,
+          width: width * 0.76,
+          height: height * 0.1,
+          fontSize: fs(34),
+          fontWeight: 500,
+          color: '#475569',
+          fontFamily: '"DM Sans", sans-serif',
+          preset: 'fade-in',
+        }),
+        makeShapeClip({
+          sceneId,
+          name: 'Like CTA Pill',
+          kind: 'cta-pill',
+          startTime: startTime + 0.3,
+          duration: duration - 0.3,
+          x: width * 0.23,
+          y: height * 0.57,
+          width: width * 0.24,
+          height: height * 0.13,
+          fill: '#EFF6FF',
+          stroke: '#2563EB',
+          strokeWidth: 3,
+          trackId: 'V4',
+          sketchMeta: { seed: 951, ctaKind: 'like', badgeText: 'LIKE THIS LESSON' },
+        }),
+        makeShapeClip({
+          sceneId,
+          name: 'Comment CTA Pill',
+          kind: 'cta-pill',
+          startTime: startTime + 0.55,
+          duration: duration - 0.55,
+          x: cx,
+          y: height * 0.57,
+          width: width * 0.24,
+          height: height * 0.13,
+          fill: '#FFFBEB',
+          stroke: '#D97706',
+          strokeWidth: 3,
+          trackId: 'V4',
+          sketchMeta: { seed: 952, ctaKind: 'comment', badgeText: 'COMMENT BELOW' },
+        }),
+        makeShapeClip({
+          sceneId,
+          name: 'Subscribe CTA Pill',
+          kind: 'cta-pill',
+          startTime: startTime + 0.8,
+          duration: duration - 0.8,
+          x: width * 0.77,
+          y: height * 0.57,
+          width: width * 0.24,
+          height: height * 0.13,
+          fill: '#DC2626',
+          stroke: '#991B1B',
+          strokeWidth: 3,
+          trackId: 'V4',
+          sketchMeta: { seed: 953, ctaKind: 'subscribe', badgeText: 'SUBSCRIBE' },
         }),
       );
       break;

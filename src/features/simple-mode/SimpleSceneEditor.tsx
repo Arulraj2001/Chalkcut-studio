@@ -146,6 +146,38 @@ export const SimpleSceneEditor: React.FC<SimpleSceneEditorProps> = ({ project })
             </div>
 
             <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">Welcome &amp; YouTube CTAs</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    ['welcome', 'Welcome Banner', '#EEF2FF', 'WELCOME LEARNERS!'],
+                    ['like', 'Like Button', '#EFF6FF', 'LIKE THIS LESSON'],
+                    ['subscribe', 'Subscribe + Bell', '#DC2626', 'SUBSCRIBE'],
+                    ['comment', 'Comment Box', '#FFFBEB', 'COMMENT BELOW'],
+                  ] as const
+                ).map(([ctaKind, label, fill, defaultText]) => (
+                  <button
+                    key={ctaKind}
+                    type="button"
+                    onClick={() =>
+                      addShapeToActiveScene('cta-pill', fill, undefined, {
+                        ctaKind,
+                        label: defaultText,
+                      })
+                    }
+                    className="flex min-h-[48px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-center hover:border-blue-500 transition-colors"
+                  >
+                    <span
+                      className="h-3.5 w-8 rounded-full border border-slate-300"
+                      style={{ backgroundColor: fill }}
+                    />
+                    <span className="mt-1.5 text-[11px] font-semibold text-slate-700">{label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
               <p className="text-xs font-semibold text-slate-700">Shapes &amp; Callouts</p>
               <div className="grid grid-cols-2 gap-2">
                 {SHAPE_OPTIONS.map((s) => (

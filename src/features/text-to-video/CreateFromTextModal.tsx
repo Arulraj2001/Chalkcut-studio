@@ -6,13 +6,23 @@ import {
   Loader2,
   Mic,
   NotebookPen,
+  Play,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Wand2,
   X,
 } from 'lucide-react';
-import type { AspectRatio, PaperTheme, SlideLayoutKind, TtsMetadata } from '../../types/project';
+import type {
+  AspectRatio,
+  CaptionStyle,
+  PaperTheme,
+  SlideLayoutKind,
+  SubjectDomain,
+  TtsMetadata,
+} from '../../types/project';
+import { SUBJECT_PALETTES } from '../../engine/subjectClassifier';
 import { extractTextFromDocumentFile } from '../../engine/pdfTextExtractor';
 import {
   generateDeckPlan,
@@ -20,7 +30,14 @@ import {
   type GeneratedDeckPlan,
   type NarrationStyle,
 } from '../../engine/textToSlidesEngine';
-import { CURATED_VOICE_MODELS, generatePiperNarration } from '../../engine/piperTtsEngine';
+import {
+  CURATED_VOICE_MODELS,
+  generatePiperNarration,
+  getVoicesForLanguage,
+  previewVoiceSample,
+  resolveVoiceModel,
+  stopBrowserSpeech,
+} from '../../engine/piperTtsEngine';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface CreateFromTextModalProps {
@@ -55,17 +72,30 @@ D. Flooding without drainage`;
 
 const LAYOUT_LABELS: Record<SlideLayoutKind, string> = {
   title: 'Title Cover',
+  definition: 'Definition Card',
   explanation: 'Illustrated Study',
   'two-column-sketch': '2-Column Sketch',
   'mind-map': 'Mind-Map Flow',
+  'steps-flow': 'Steps Flow',
+  steps: 'Step-by-Step',
+  'formula-board': 'Formula Board',
+  'chart-insight': 'Chart & Insight',
+  'diagram-focal': 'Diagram Focal',
+  'timeline-track': 'Timeline Track',
+  'sentence-breakdown': 'Grammar Sentence',
+  'before-after': 'Before / After',
+  comparison: 'Comparison',
+  'grid-puzzle': 'Grid & Puzzle',
+  'worked-example': 'Worked Example',
+  'qa-card': 'Q&A Flashcard',
   'sketch-table': 'Sketchy Table',
   'quiz-circle': 'MCQ Circle',
-  'sticky-recap': 'Sticky Recap',
-  definition: 'Definition Card',
-  steps: 'Step-by-Step',
-  comparison: 'Comparison',
   quiz: 'Quiz Slide',
-  summary: 'Summary',
+  summary: 'Multi-Card Recap',
+  'sticky-recap': 'Sticky Recap',
+  'outro-cta': 'Outro CTA (Like · Sub)',
+  'mcq-stage': 'MCQ Quiz Slide',
+  'mcq-score-summary': 'MCQ Score Summary',
 };
 
 export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, onClose }) => {
@@ -76,6 +106,10 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
   const [deckTitle, setDeckTitle] = useState('');
   const [rawText, setRawText] = useState('');
   const [paperTheme, setPaperTheme] = useState<PaperTheme>('spiral-dotgrid');
+  const [subjectOverride, setSubjectOverride] = useState<SubjectDomain | 'auto'>('auto');
+  const [channelName, setChannelName] = useState('');
+  const [welcomeGreeting, setWelcomeGreeting] = useState('');
+  const [includeOutroCta, setIncludeOutroCta] = useState(true);
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [fps, setFps] = useState<number>(30);
 
@@ -84,6 +118,13 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
   const [speakingSpeed, setSpeakingSpeed] = useState<number>(1.0);
   const [narrationStyle, setNarrationStyle] = useState<NarrationStyle>('teacher');
   const [interSlidePause, setInterSlidePause] = useState<number>(0.6);
+  const [autoPreviewVoice, setAutoPreviewVoice] = useState<boolean>(true);
+  const [previewingVoice, setPreviewingVoice] = useState<boolean>(false);
+  const [downloadingNeuralPreview, setDownloadingNeuralPreview] = useState<boolean>(false);
+  const [previewHint, setPreviewHint] = useState<string | null>(null);
+  const [missingOsVoiceForPreview, setMissingOsVoiceForPreview] = useState<boolean>(false);
+  const [includeCaptions, setIncludeCaptions] = useState<boolean>(true);
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>('pill');
 
   const [aiMode, setAiMode] = useState<'offline' | 'gemini'>('offline');
   const [geminiApiKey, setGeminiApiKey] = useState<string>(() => {
@@ -165,6 +206,10 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
         rawText,
         deckTitle: deckTitle.trim() || undefined,
         paperTheme,
+        subjectOverride,
+        channelName: channelName.trim() || undefined,
+        welcomeGreeting: welcomeGreeting.trim() || undefined,
+        includeOutroCta,
         language,
         narrationStyle,
         speakingSpeed,
@@ -269,6 +314,12 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
         fps,
         language,
         interSlidePauseSec: interSlidePause,
+        captions: {
+          enabled: includeCaptions,
+          style: captionStyle,
+          position: 'bottom',
+          fontSize: 'md',
+        },
         narrations,
       });
       setStep('input');
@@ -485,6 +536,66 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                       </select>
                     </div>
                   </div>
+
+                  <div className="mt-2.5">
+                    <label htmlFor="ttv-subject" className="block text-[11px] font-medium text-slate-600">
+                      Subject Domain (Visuals & Diagrams)
+                    </label>
+                    <select
+                      id="ttv-subject"
+                      value={subjectOverride}
+                      onChange={(e) => setSubjectOverride(e.target.value as SubjectDomain | 'auto')}
+                      className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                    >
+                      <option value="auto">Auto-Detect Subject</option>
+                      <option value="computer-science">Computer Science & IT</option>
+                      <option value="reasoning">Logical Reasoning & Puzzles</option>
+                      <option value="english">English Language & Grammar</option>
+                      <option value="data-interpretation">Data Analysis & Interpretation</option>
+                      <option value="quantitative">Quantitative Aptitude & Maths</option>
+                      <option value="general-awareness">General Awareness, History & Polity</option>
+                    </select>
+                  </div>
+
+                  <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="ttv-channel" className="block text-[11px] font-medium text-slate-600">
+                        Channel / Teacher (Optional)
+                      </label>
+                      <input
+                        id="ttv-channel"
+                        type="text"
+                        value={channelName}
+                        onChange={(e) => setChannelName(e.target.value)}
+                        placeholder="e.g. StudyWithMe"
+                        className="mt-1 w-full min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="ttv-welcome" className="block text-[11px] font-medium text-slate-600">
+                        Welcome Line (Optional)
+                      </label>
+                      <input
+                        id="ttv-welcome"
+                        type="text"
+                        value={welcomeGreeting}
+                        onChange={(e) => setWelcomeGreeting(e.target.value)}
+                        placeholder="e.g. Welcome back friends!"
+                        className="mt-1 w-full min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="mt-2.5 flex items-center gap-2 text-[11px] font-medium text-slate-700 cursor-pointer">
+                    <input
+                      id="ttv-outro-cta"
+                      type="checkbox"
+                      checked={includeOutroCta}
+                      onChange={(e) => setIncludeOutroCta(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Include closing Like, Comment &amp; Subscribe CTA slide</span>
+                  </label>
                 </div>
 
                 <div className="border-t border-slate-200 pt-3 space-y-2.5">
@@ -502,12 +613,29 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                         onChange={(e) => {
                           const nextLang = e.target.value as ContentLanguage;
                           setLanguage(nextLang);
-                          if (nextLang === 'hi') {
-                            setVoiceId('hi_IN-pratham-medium');
-                          } else if (nextLang === 'ta') {
-                            setVoiceId('ta_IN-vits-medium');
-                          } else if (!voiceId.startsWith('en_')) {
-                            setVoiceId('en_US-hfc_female-medium');
+                          setMissingOsVoiceForPreview(false);
+                          const langVoices = getVoicesForLanguage(nextLang);
+                          if (langVoices.length > 0 && !langVoices.some((v) => v.id === voiceId)) {
+                            const currentGender = resolveVoiceModel(voiceId).gender;
+                            const nextVoice =
+                              (langVoices.find((v) => v.gender === currentGender) ?? langVoices[0]).id;
+                            setVoiceId(nextVoice);
+                            if (autoPreviewVoice) {
+                              setPreviewingVoice(true);
+                              void previewVoiceSample({
+                                voiceId: nextVoice,
+                                speed: speakingSpeed,
+                                onEnded: () => setPreviewingVoice(false),
+                              }).then((res) => {
+                                const isMissing = res.source === 'missing-os-voice';
+                                setMissingOsVoiceForPreview(isMissing);
+                                setPreviewHint(
+                                  isMissing
+                                    ? `No matching ${res.missingGender === 'male' ? 'Male' : 'Female'} OS preview voice installed on your system.`
+                                    : null,
+                                );
+                              });
+                            }
                           }
                         }}
                         className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
@@ -535,21 +663,156 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                   </div>
 
                   <div>
-                    <label htmlFor="ttv-voice" className="block text-[11px] font-medium text-slate-600">
-                      Local Voice Model
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="ttv-voice" className="block text-[11px] font-medium text-slate-600">
+                        Voice Model ({getVoicesForLanguage(language).length} options)
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[10px] text-slate-500 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoPreviewVoice}
+                          onChange={(e) => setAutoPreviewVoice(e.target.checked)}
+                          className="rounded border-slate-300 text-blue-600"
+                        />
+                        <span>Preview on select</span>
+                      </label>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <select
+                        id="ttv-voice"
+                        value={voiceId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setVoiceId(nextId);
+                          setMissingOsVoiceForPreview(false);
+                          if (autoPreviewVoice) {
+                            setPreviewingVoice(true);
+                            void previewVoiceSample({
+                              voiceId: nextId,
+                              speed: speakingSpeed,
+                              onEnded: () => setPreviewingVoice(false),
+                            }).then((res) => {
+                              const isMissing = res.source === 'missing-os-voice';
+                              setMissingOsVoiceForPreview(isMissing);
+                              setPreviewHint(
+                                isMissing
+                                  ? `No matching ${res.missingGender === 'male' ? 'Male' : 'Female'} OS preview voice installed on your system.`
+                                  : null,
+                              );
+                            });
+                          }
+                        }}
+                        className="flex-1 min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                      >
+                        <optgroup label="Female Voices">
+                          {getVoicesForLanguage(language)
+                            .filter((v) => v.gender === 'female')
+                            .map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.label}
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label="Male Voices">
+                          {getVoicesForLanguage(language)
+                            .filter((v) => v.gender === 'male')
+                            .map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.label}
+                              </option>
+                            ))}
+                        </optgroup>
+                      </select>
+                      <button
+                        type="button"
+                        aria-label="Preview selected voice"
+                        title={previewingVoice ? 'Stop voice preview' : 'Preview selected voice'}
+                        onClick={() => {
+                          if (previewingVoice) {
+                            stopBrowserSpeech();
+                            setPreviewingVoice(false);
+                            return;
+                          }
+                          setPreviewingVoice(true);
+                          setMissingOsVoiceForPreview(false);
+                          void previewVoiceSample({
+                            voiceId,
+                            speed: speakingSpeed,
+                            onEnded: () => setPreviewingVoice(false),
+                          }).then((res) => {
+                            const isMissing = res.source === 'missing-os-voice';
+                            setMissingOsVoiceForPreview(isMissing);
+                            setPreviewHint(
+                              isMissing
+                                ? `No matching ${res.missingGender === 'male' ? 'Male' : 'Female'} OS preview voice installed on your system.`
+                                : null,
+                            );
+                          });
+                        }}
+                        className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-blue-600 hover:bg-blue-50"
+                      >
+                        {previewingVoice ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                    {previewHint && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-amber-700 leading-snug">
+                        <span>{previewHint}</span>
+                        {missingOsVoiceForPreview && (
+                          <button
+                            type="button"
+                            disabled={downloadingNeuralPreview}
+                            onClick={() => {
+                              setDownloadingNeuralPreview(true);
+                              setPreviewingVoice(true);
+                              void previewVoiceSample({
+                                voiceId,
+                                speed: speakingSpeed,
+                                allowDownload: true,
+                                onProgress: (ev) => setPreviewHint(ev.message),
+                                onEnded: () => setPreviewingVoice(false),
+                              })
+                                .then(() => {
+                                  setMissingOsVoiceForPreview(false);
+                                  setPreviewHint('Offline neural voice cached in browser for instant preview & build.');
+                                })
+                                .catch((err) => {
+                                  setPreviewingVoice(false);
+                                  setPreviewHint(err instanceof Error ? err.message : 'Unable to download neural voice.');
+                                })
+                                .finally(() => setDownloadingNeuralPreview(false));
+                            }}
+                            className="font-semibold underline text-blue-700 hover:text-blue-900 disabled:opacity-50"
+                          >
+                            {downloadingNeuralPreview ? 'Downloading neural voice...' : 'Load & Play Neural Voice'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 items-center pt-1">
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                      <input
+                        id="ttv-captions-enabled"
+                        type="checkbox"
+                        checked={includeCaptions}
+                        onChange={(e) => setIncludeCaptions(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600"
+                      />
+                      <span>Show Synced Captions</span>
                     </label>
-                    <select
-                      id="ttv-voice"
-                      value={voiceId}
-                      onChange={(e) => setVoiceId(e.target.value)}
-                      className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
-                    >
-                      {CURATED_VOICE_MODELS.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
+                    {includeCaptions && (
+                      <select
+                        aria-label="Caption visual style"
+                        value={captionStyle}
+                        onChange={(e) => setCaptionStyle(e.target.value as CaptionStyle)}
+                        className="min-h-[32px] rounded-md border border-slate-200 bg-white px-2 text-[11px]"
+                      >
+                        <option value="pill">Style: Dark Pill</option>
+                        <option value="subtitle-bar">Style: Subtitle Bar</option>
+                        <option value="highlight">Style: Notebook Card</option>
+                      </select>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -686,6 +949,17 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     ({deckPlan?.engineUsed === 'gemini-api' ? 'Gemini API' : 'Offline Heuristic'} ·{' '}
                     {deckPlan?.slides.length} slides)
                   </span>
+                  {deckPlan?.subject && (
+                    <span
+                      className="ml-2 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+                      style={{
+                        backgroundColor: SUBJECT_PALETTES[deckPlan.subject].badgeBg,
+                        color: SUBJECT_PALETTES[deckPlan.subject].badgeText,
+                      }}
+                    >
+                      {SUBJECT_PALETTES[deckPlan.subject].label}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -725,6 +999,22 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        {slide.subject && (
+                          <span
+                            className="hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              backgroundColor: SUBJECT_PALETTES[slide.subject].badgeBg,
+                              color: SUBJECT_PALETTES[slide.subject].badgeText,
+                            }}
+                          >
+                            {SUBJECT_PALETTES[slide.subject].label}
+                          </span>
+                        )}
+                        {slide.intent && (
+                          <span className="hidden md:inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                            {slide.intent}
+                          </span>
+                        )}
                         <select
                           aria-label={`Slide ${idx + 1} layout`}
                           value={slide.layoutKind}

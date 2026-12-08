@@ -21,6 +21,28 @@ export type ClipType =
   | 'overlay'
   | 'audio';
 
+export type SubjectDomain =
+  | 'general'
+  | 'computer-science'
+  | 'reasoning'
+  | 'english'
+  | 'data-interpretation'
+  | 'quantitative'
+  | 'general-awareness';
+
+export type SlideIntent =
+  | 'intro'
+  | 'definition'
+  | 'concept'
+  | 'process'
+  | 'comparison'
+  | 'formula'
+  | 'example'
+  | 'diagram-explanation'
+  | 'question'
+  | 'quiz'
+  | 'summary';
+
 export type ShapeKind =
   | 'rectangle'
   | 'rounded-rect'
@@ -35,7 +57,19 @@ export type ShapeKind =
   | 'highlighter'
   | 'sticky-note'
   | 'sketch-table'
-  | 'stamp';
+  | 'stamp'
+  | 'concept-card'
+  | 'badge-pill'
+  | 'formula-card'
+  | 'callout-banner'
+  | 'keycap'
+  | 'timeline-axis'
+  | 'before-after-card'
+  | 'cta-pill'
+  | 'countdown-ring'
+  | 'countdown-bar'
+  | 'mcq-option-card'
+  | 'scoreboard-card';
 
 export type PaperTheme = 'clean' | 'spiral-lined' | 'spiral-dotgrid' | 'study-spread';
 
@@ -51,7 +85,20 @@ export type SlideLayoutKind =
   | 'mind-map'
   | 'sketch-table'
   | 'quiz-circle'
-  | 'sticky-recap';
+  | 'sticky-recap'
+  | 'steps-flow'
+  | 'formula-board'
+  | 'chart-insight'
+  | 'diagram-focal'
+  | 'timeline-track'
+  | 'sentence-breakdown'
+  | 'before-after'
+  | 'grid-puzzle'
+  | 'worked-example'
+  | 'qa-card'
+  | 'outro-cta'
+  | 'mcq-stage'
+  | 'mcq-score-summary';
 
 export type EasingType =
   | 'linear'
@@ -152,6 +199,25 @@ export interface SketchMetadata {
   stampText?: string;
   stickyFold?: boolean;
   tiltDeg?: number;
+  badgeText?: string;
+  accentColor?: string;
+  cardTitle?: string;
+  cardVariant?: 'default' | 'warning' | 'incorrect' | 'correct' | 'shortcut';
+  timelineEvents?: Array<{ year: string; label: string }>;
+  ctaKind?: 'welcome' | 'like' | 'subscribe' | 'comment' | 'share';
+  timerTotalSec?: number;
+  timerStyle?: 'ring' | 'bar';
+  timerWarningSec?: number;
+  timerCompleteLabel?: string;
+  optionLetter?: string;
+  optionState?: 'neutral' | 'correct' | 'incorrect' | 'dimmed';
+  scoreSummary?: {
+    totalQuestions: number;
+    pointsPerCorrect: number;
+    negativeMark: number;
+    maxScore: number;
+    questionIndex?: number;
+  };
 }
 
 export interface ShapeStyle {
@@ -257,9 +323,73 @@ export interface Scene {
   paperTheme?: PaperTheme;
   marginNote?: string;
   layoutKind?: SlideLayoutKind;
+  subject?: SubjectDomain;
+  intent?: SlideIntent;
   narrationScript?: string;
   narrationPauseAfter?: number;
   narrationClipId?: string;
+  mcqMeta?: McqQuestionItem;
+  mcqThemeId?: McqThemeId;
+  mcqTimerStyle?: 'ring' | 'bar';
+}
+
+export type McqThemeId =
+  | 'competitive-exam'
+  | 'classroom-quiz'
+  | 'current-challenge'
+  | 'notebook-quiz'
+  | 'minimal-professional'
+  | 'fast-revision';
+
+export interface McqStageFlags {
+  intro: boolean;
+  questionAndOptions: boolean;
+  countdown: boolean;
+  answerReveal: boolean;
+  explanation: boolean;
+  extraPoints: boolean;
+}
+
+export interface McqScoringConfig {
+  enabled: boolean;
+  pointsPerCorrect: number;
+  negativeMark: number;
+  showRunningBadge: boolean;
+  includeScoreSummary: boolean;
+}
+
+export interface McqQuestionItem {
+  id: string;
+  question: string;
+  options: string[];
+  correctOptionIndex: number | null;
+  answerStatus: 'verified' | 'missing' | 'ambiguous';
+  timerSeconds: number;
+  tickSound: boolean;
+  finalBeepSec: number;
+  voiceTimeWarning: boolean;
+  explanation: string;
+  shortcutOrTrick: string;
+  extraExamFact: string;
+  formulaOrStep: string;
+  subject: SubjectDomain;
+  stages: McqStageFlags;
+}
+
+export interface McqDeckConfig {
+  themeId: McqThemeId;
+  timerStyle: 'ring' | 'bar';
+  defaultTimerSeconds: number;
+  scoring: McqScoringConfig;
+}
+
+export type CaptionStyle = 'pill' | 'subtitle-bar' | 'highlight';
+
+export interface CaptionSettings {
+  enabled: boolean;
+  style: CaptionStyle;
+  position: 'bottom' | 'top';
+  fontSize: 'sm' | 'md' | 'lg';
 }
 
 export interface ProjectSettings {
@@ -270,6 +400,7 @@ export interface ProjectSettings {
   backgroundColor: string;
   defaultExportResolution: '1080p' | '720p';
   defaultLanguage: 'en' | 'ta' | 'hi';
+  captions?: CaptionSettings;
 }
 
 export interface Project {
@@ -284,6 +415,7 @@ export interface Project {
   tracks: Track[];
   clips: Clip[];
   assetIds: string[];
+  mcqConfig?: McqDeckConfig;
 }
 
 export type MediaAssetType = 'image' | 'video' | 'audio' | 'illustration';
@@ -333,6 +465,13 @@ export const DEFAULT_VISUAL_EFFECTS: VisualEffects = {
   shadow: false,
   shadowColor: 'rgba(15, 23, 42, 0.28)',
   shadowBlur: 24,
+};
+
+export const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
+  enabled: false,
+  style: 'pill',
+  position: 'bottom',
+  fontSize: 'md',
 };
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {

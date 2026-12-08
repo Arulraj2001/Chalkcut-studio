@@ -16,6 +16,7 @@ import {
   getSceneAtTime,
   secondsToFrames,
 } from '../engine/timelineMath';
+import { buildTimedCaptionsForProject, getActiveCaptionAtTime } from '../engine/captionEngine';
 import {
   NotebookBackdrop,
   PhotoFrameDecorations,
@@ -58,13 +59,25 @@ const SKETCH_KINDS = new Set([
   'sticky-note',
   'sketch-table',
   'stamp',
+  'concept-card',
+  'badge-pill',
+  'formula-card',
+  'callout-banner',
+  'keycap',
+  'timeline-axis',
+  'before-after-card',
+  'cta-pill',
+  'countdown-ring',
+  'countdown-bar',
+  'mcq-option-card',
+  'scoreboard-card',
 ]);
 
-function renderShapeSvg(clip: Clip, drawProgress?: number) {
+function renderShapeSvg(clip: Clip, drawProgress?: number, currentTime?: number) {
   const shape = clip.shapeStyle;
   if (!shape) return null;
   if (SKETCH_KINDS.has(shape.kind)) {
-    return <SketchShapeRenderer clip={clip} drawProgress={drawProgress} />;
+    return <SketchShapeRenderer clip={clip} drawProgress={drawProgress} currentTime={currentTime} />;
   }
   const { kind, fill, stroke, strokeWidth, borderRadius } = shape;
 
@@ -228,7 +241,7 @@ const VisualClipLayer: React.FC<{
   }
 
   if (clip.type === 'shape' || clip.type === 'overlay') {
-    return <div style={style}>{wrapContent(renderShapeSvg(clip, evaluated.drawProgress))}</div>;
+    return <div style={style}>{wrapContent(renderShapeSvg(clip, evaluated.drawProgress, currentTime))}</div>;
   }
 
   if (clip.type === 'image') {
@@ -384,6 +397,15 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
     });
   }, [project.clips, trackMap, assetUrlMap]);
 
+  const captionSettings = project.settings.captions;
+  const captionCues = useMemo(
+    () => (captionSettings?.enabled ? buildTimedCaptionsForProject(project) : []),
+    [project, captionSettings?.enabled],
+  );
+  const activeCaption = captionSettings?.enabled
+    ? getActiveCaptionAtTime(captionCues, currentTime)
+    : null;
+
   const showPreviousUnderlay =
     Boolean(previousScene) &&
     activeScene !== undefined &&
@@ -511,6 +533,55 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
           }}
         />
       )}
+
+      {activeCaption && captionSettings?.enabled && (() => {
+        const isTop = captionSettings.position === 'top';
+        const sizeScale =
+          captionSettings.fontSize === 'sm' ? 0.85 : captionSettings.fontSize === 'lg' ? 1.2 : 1;
+        const capFontSize = Math.max(18, Math.round(Math.min(width, height) * 0.03 * sizeScale));
+        const isHighlight = captionSettings.style === 'highlight';
+        const isBar = captionSettings.style === 'subtitle-bar';
+        return (
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              ...(isTop ? { top: isBar ? 0 : '3.5%' } : { bottom: isBar ? 0 : '3.8%' }),
+              display: 'flex',
+              justifyContent: 'center',
+              paddingLeft: isBar ? 0 : '6%',
+              paddingRight: isBar ? 0 : '6%',
+              zIndex: 80,
+              pointerEvents: 'none',
+            }}
+          >
+            <div
+              style={{
+                width: isBar ? '100%' : 'auto',
+                maxWidth: isBar ? '100%' : '82%',
+                textAlign: 'center',
+                padding: isBar ? '12px 32px' : '10px 22px',
+                borderRadius: isBar ? 0 : 14,
+                backgroundColor: isHighlight
+                  ? '#FEF08A'
+                  : isBar
+                    ? 'rgba(15, 23, 42, 0.88)'
+                    : 'rgba(15, 23, 42, 0.82)',
+                border: isHighlight ? '2px solid #CA8A04' : 'none',
+                boxShadow: '0 6px 20px rgba(15, 23, 42, 0.25)',
+                color: isHighlight ? '#0F172A' : '#FFFFFF',
+                fontFamily: '"Noto Sans Tamil", "Noto Sans Devanagari", "DM Sans", sans-serif',
+                fontSize: capFontSize,
+                fontWeight: isHighlight ? 700 : 600,
+                lineHeight: 1.32,
+              }}
+            >
+              {activeCaption.text}
+            </div>
+          </div>
+        );
+      })()}
 
       {audioClips.map((clip) => {
         const src = (clip.assetId ? assetUrlMap[clip.assetId] : undefined) || clip.inlineSourceUrl;

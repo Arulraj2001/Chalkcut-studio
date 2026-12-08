@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { AbsoluteFill } from 'remotion';
 import rough from 'roughjs';
 import type { Clip, Scene } from '../types/project';
+import { evaluateCountdownState } from '../engine/timelineMath';
 
 type RoughGenFn = typeof rough.generator;
 
@@ -178,7 +179,8 @@ export const NotebookBackdrop: React.FC<{
 export const SketchShapeRenderer: React.FC<{
   clip: Clip;
   drawProgress?: number;
-}> = React.memo(({ clip, drawProgress = 1 }) => {
+  currentTime?: number;
+}> = React.memo(({ clip, drawProgress = 1, currentTime }) => {
   const shape = clip.shapeStyle;
   const w = Math.max(40, clip.transform.width);
   const h = Math.max(24, clip.transform.height);
@@ -360,6 +362,566 @@ export const SketchShapeRenderer: React.FC<{
   }, [shape, w, h, seed, meta]);
 
   if (!shape) return null;
+
+  if (shape.kind === 'concept-card') {
+    const accent = meta?.accentColor || shape.stroke || '#1D4ED8';
+    const bg = shape.fill && shape.fill !== 'transparent' ? shape.fill : '#FFFFFF';
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: bg,
+          border: `3px solid ${accent}`,
+          borderTop: `10px solid ${accent}`,
+          borderRadius: shape.borderRadius || 16,
+          boxShadow: '0 8px 20px rgba(15, 23, 42, 0.08)',
+          boxSizing: 'border-box',
+          position: 'relative',
+        }}
+      >
+        {meta?.cardTitle && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 12,
+              left: 16,
+              right: 16,
+              fontFamily: '"Plus Jakarta Sans", sans-serif',
+              fontSize: Math.min(22, Math.max(14, Math.round(h * 0.065))),
+              fontWeight: 800,
+              color: accent,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {meta.cardTitle}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (shape.kind === 'countdown-ring') {
+    const tState = evaluateCountdownState(clip, currentTime ?? clip.startTime);
+    const size = Math.min(w, h);
+    const cx = size / 2;
+    const cy = size / 2;
+    const radius = Math.max(18, size * 0.39);
+    const circ = 2 * Math.PI * radius;
+    const ringColor = tState.isFinished
+      ? '#16A34A'
+      : tState.isWarning
+        ? '#DC2626'
+        : meta?.accentColor || shape.stroke || '#2563EB';
+    const trackBg = shape.fill && shape.fill !== 'transparent' ? shape.fill : '#FFFFFF';
+    const labelText = tState.isFinished
+      ? meta?.timerCompleteLabel || 'TIME UP'
+      : `${tState.remainingSec}s`;
+
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <svg viewBox={`0 0 ${size} ${size}`} style={{ width: '100%', height: '100%' }}>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={radius}
+            fill={trackBg}
+            stroke="#E2E8F0"
+            strokeWidth={Math.max(8, size * 0.085)}
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={radius}
+            fill="none"
+            stroke={ringColor}
+            strokeWidth={Math.max(8, size * 0.095)}
+            strokeLinecap="round"
+            strokeDasharray={circ}
+            strokeDashoffset={circ * (1 - tState.remainingFraction)}
+            transform={`rotate(-90 ${cx} ${cy})`}
+          />
+          <text
+            x={cx}
+            y={cy + size * 0.06}
+            textAnchor="middle"
+            fill={ringColor}
+            fontFamily="Plus Jakarta Sans, sans-serif"
+            fontSize={tState.isFinished ? Math.max(15, size * 0.16) : Math.max(24, size * 0.31)}
+            fontWeight={800}
+          >
+            {labelText}
+          </text>
+        </svg>
+      </div>
+    );
+  }
+
+  if (shape.kind === 'countdown-bar') {
+    const tState = evaluateCountdownState(clip, currentTime ?? clip.startTime);
+    const barColor = tState.isFinished
+      ? '#16A34A'
+      : tState.isWarning
+        ? '#DC2626'
+        : meta?.accentColor || shape.stroke || '#2563EB';
+    const bg = shape.fill && shape.fill !== 'transparent' ? shape.fill : '#E2E8F0';
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: bg,
+          borderRadius: 9999,
+          border: '2px solid rgba(15, 23, 42, 0.14)',
+          padding: 4,
+          boxSizing: 'border-box',
+          position: 'relative',
+          overflow: 'hidden',
+          display: 'flex',
+          alignItems: 'center',
+        }}
+      >
+        <div
+          style={{
+            width: `${Math.round(tState.remainingFraction * 1000) / 10}%`,
+            height: '100%',
+            backgroundColor: barColor,
+            borderRadius: 9999,
+          }}
+        />
+        <span
+          style={{
+            position: 'absolute',
+            right: 16,
+            fontFamily: '"JetBrains Mono", "Plus Jakarta Sans", monospace',
+            fontWeight: 800,
+            fontSize: Math.max(14, Math.round(h * 0.48)),
+            color: tState.remainingFraction > 0.85 ? '#FFFFFF' : '#0F172A',
+          }}
+        >
+          {tState.isFinished ? meta?.timerCompleteLabel || 'ANSWER!' : `${tState.remainingSec}s`}
+        </span>
+      </div>
+    );
+  }
+
+  if (shape.kind === 'mcq-option-card') {
+    const optState = meta?.optionState ?? 'neutral';
+    const letter = meta?.optionLetter ?? 'A';
+    const bg =
+      optState === 'correct'
+        ? '#DCFCE7'
+        : optState === 'incorrect'
+          ? '#FEE2E2'
+          : optState === 'dimmed'
+            ? '#F8FAFC'
+            : shape.fill && shape.fill !== 'transparent'
+              ? shape.fill
+              : '#FFFFFF';
+    const borderCol =
+      optState === 'correct'
+        ? '#16A34A'
+        : optState === 'incorrect'
+          ? '#EF4444'
+          : optState === 'dimmed'
+            ? '#CBD5E1'
+            : shape.stroke || '#CBD5E1';
+    const pillBg =
+      optState === 'correct'
+        ? '#16A34A'
+        : optState === 'incorrect'
+          ? '#DC2626'
+          : meta?.accentColor || '#1D4ED8';
+    const pillText = optState === 'correct' ? `${letter} ✓` : letter;
+
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: bg,
+          border: `${optState === 'correct' ? 4 : Math.max(2, shape.strokeWidth || 2)}px solid ${borderCol}`,
+          borderRadius: shape.borderRadius || 16,
+          boxShadow:
+            optState === 'correct'
+              ? '0 10px 24px rgba(22, 163, 74, 0.24)'
+              : '0 4px 12px rgba(15, 23, 42, 0.06)',
+          opacity: optState === 'dimmed' ? 0.56 : 1,
+          display: 'flex',
+          alignItems: 'center',
+          paddingLeft: Math.max(14, Math.round(h * 0.16)),
+          boxSizing: 'border-box',
+        }}
+      >
+        <div
+          style={{
+            minWidth: Math.max(40, Math.round(h * 0.58)),
+            height: Math.max(40, Math.round(h * 0.58)),
+            padding: '0 10px',
+            borderRadius: 12,
+            backgroundColor: pillBg,
+            color: '#FFFFFF',
+            fontFamily: '"Plus Jakarta Sans", sans-serif',
+            fontWeight: 800,
+            fontSize: Math.max(18, Math.round(h * 0.34)),
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          {pillText}
+        </div>
+      </div>
+    );
+  }
+
+  if (shape.kind === 'scoreboard-card') {
+    const score = meta?.scoreSummary;
+    const accent = meta?.accentColor || shape.stroke || '#0F172A';
+    const bg = shape.fill && shape.fill !== 'transparent' ? shape.fill : '#0F172A';
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: bg,
+          border: `3px solid ${accent}`,
+          borderRadius: shape.borderRadius || 18,
+          padding: '10px 18px',
+          boxSizing: 'border-box',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          color: '#FFFFFF',
+          fontFamily: '"Plus Jakarta Sans", sans-serif',
+          boxShadow: '0 8px 20px rgba(15, 23, 42, 0.2)',
+        }}
+      >
+        <span style={{ fontSize: Math.max(14, Math.round(h * 0.30)), fontWeight: 700, opacity: 0.9 }}>
+          {score?.questionIndex
+            ? `Q${score.questionIndex}/${score.totalQuestions}`
+            : `${score?.totalQuestions ?? 0} ${score?.totalQuestions === 1 ? 'Question' : 'Questions'}`}
+        </span>
+        <span style={{ fontSize: Math.max(14, Math.round(h * 0.30)), fontWeight: 800, color: '#FACC15' }}>
+          +{score?.pointsPerCorrect ?? 1} / {score?.negativeMark ? `-${score.negativeMark}` : 'No Neg'} · Max {score?.maxScore ?? 0}
+        </span>
+      </div>
+    );
+  }
+
+  if (shape.kind === 'badge-pill') {
+    const bg = shape.fill && shape.fill !== 'transparent' ? shape.fill : '#DBEAFE';
+    const fg = meta?.accentColor || shape.stroke || '#1E3A8A';
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: bg,
+          border: `2px solid ${shape.stroke || fg}`,
+          borderRadius: 9999,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: fg,
+          fontFamily: '"Plus Jakarta Sans", sans-serif',
+          fontWeight: 800,
+          fontSize: Math.max(14, Math.round(h * 0.44)),
+          letterSpacing: '0.04em',
+          textTransform: 'uppercase',
+          boxSizing: 'border-box',
+        }}
+      >
+        {meta?.badgeText || ''}
+      </div>
+    );
+  }
+
+  if (shape.kind === 'formula-card') {
+    const accent = meta?.accentColor || shape.stroke || '#6D28D9';
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: shape.fill && shape.fill !== 'transparent' ? shape.fill : '#F5F3FF',
+          border: `3.5px dashed ${accent}`,
+          borderRadius: 18,
+          boxShadow: '0 10px 24px rgba(76, 29, 149, 0.1)',
+          boxSizing: 'border-box',
+        }}
+      />
+    );
+  }
+
+  if (shape.kind === 'callout-banner' || shape.kind === 'before-after-card') {
+    const variant = meta?.cardVariant ?? 'default';
+    const colors =
+      variant === 'warning' || variant === 'incorrect'
+        ? { bg: '#FEF2F2', border: '#DC2626', tagBg: '#DC2626', text: '#991B1B' }
+        : variant === 'correct'
+          ? { bg: '#F0FDF4', border: '#16A34A', tagBg: '#16A34A', text: '#14532D' }
+          : variant === 'shortcut'
+            ? { bg: '#FEFCE8', border: '#D97706', tagBg: '#D97706', text: '#78350F' }
+            : {
+                bg: shape.fill && shape.fill !== 'transparent' ? shape.fill : '#EFF6FF',
+                border: shape.stroke || '#2563EB',
+                tagBg: shape.stroke || '#2563EB',
+                text: '#1E3A8A',
+              };
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: colors.bg,
+          border: `3px solid ${colors.border}`,
+          borderLeft: shape.kind === 'callout-banner' ? `12px solid ${colors.border}` : `3px solid ${colors.border}`,
+          borderRadius: 14,
+          boxSizing: 'border-box',
+          position: 'relative',
+        }}
+      >
+        {meta?.cardTitle && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 14,
+              transform: 'translateY(-50%)',
+              backgroundColor: colors.tagBg,
+              color: '#FFFFFF',
+              padding: '4px 14px',
+              borderRadius: 999,
+              fontFamily: '"Plus Jakarta Sans", sans-serif',
+              fontSize: Math.min(20, Math.max(13, Math.round(h * 0.085))),
+              fontWeight: 800,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {meta.cardTitle}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (shape.kind === 'keycap') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: '#FFFFFF',
+          border: `3px solid ${shape.stroke || '#0F172A'}`,
+          borderBottomWidth: 8,
+          borderRadius: 14,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontFamily: '"JetBrains Mono", monospace',
+          fontWeight: 700,
+          fontSize: Math.max(18, Math.round(h * 0.42)),
+          color: '#0F172A',
+          boxSizing: 'border-box',
+        }}
+      >
+        {meta?.badgeText || ''}
+      </div>
+    );
+  }
+
+  if (shape.kind === 'cta-pill') {
+    const cta = meta?.ctaKind ?? 'subscribe';
+    const presets: Record<
+      NonNullable<typeof meta>['ctaKind'] & string,
+      { bg: string; fg: string; border: string; defaultText: string }
+    > = {
+      welcome: { bg: '#EEF2FF', fg: '#312E81', border: '#4F46E5', defaultText: 'WELCOME LEARNERS!' },
+      like: { bg: '#EFF6FF', fg: '#1D4ED8', border: '#2563EB', defaultText: 'LIKE THIS LESSON' },
+      subscribe: { bg: '#DC2626', fg: '#FFFFFF', border: '#991B1B', defaultText: 'SUBSCRIBE' },
+      comment: { bg: '#FFFBEB', fg: '#78350F', border: '#D97706', defaultText: 'COMMENT BELOW' },
+      share: { bg: '#ECFDF5', fg: '#065F46', border: '#059669', defaultText: 'SHARE VIDEO' },
+    };
+    const tone = presets[cta] ?? presets.subscribe;
+    const bg = shape.fill && shape.fill !== 'transparent' ? shape.fill : tone.bg;
+    const border = shape.stroke || tone.border;
+    const label = meta?.badgeText || tone.defaultText;
+    const fg = cta === 'subscribe' && bg.toUpperCase() === '#DC2626' ? '#FFFFFF' : tone.fg;
+    const iconSize = Math.max(20, Math.round(h * 0.44));
+
+    const renderIcon = () => {
+      if (cta === 'like') {
+        return (
+          <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none">
+            <path
+              d="M7 11v9H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3Zm2 9h8.2a2 2 0 0 0 1.94-1.52l1.2-5A2 2 0 0 0 18.4 11H14V6.5A2.5 2.5 0 0 0 11.5 4L9 11v9Z"
+              fill={fg}
+              fillOpacity="0.16"
+              stroke={fg}
+              strokeWidth="2.1"
+              strokeLinejoin="round"
+            />
+          </svg>
+        );
+      }
+      if (cta === 'subscribe') {
+        return (
+          <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none">
+            <path
+              d="M12 3a6 6 0 0 0-6 6v4l-2 2.5h16L18 13V9a6 6 0 0 0-6-6Z"
+              fill="#FACC15"
+              stroke={fg}
+              strokeWidth="1.9"
+              strokeLinejoin="round"
+            />
+            <path d="M10 18a2 2 0 0 0 4 0" stroke={fg} strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        );
+      }
+      if (cta === 'comment') {
+        return (
+          <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none">
+            <path
+              d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8A2.5 2.5 0 0 1 17.5 17H9l-4.5 3.5V17H6.5A2.5 2.5 0 0 1 4 14.5v-8Z"
+              fill={fg}
+              fillOpacity="0.14"
+              stroke={fg}
+              strokeWidth="2.1"
+              strokeLinejoin="round"
+            />
+            <circle cx="9" cy="10.5" r="1.2" fill={fg} />
+            <circle cx="12" cy="10.5" r="1.2" fill={fg} />
+            <circle cx="15" cy="10.5" r="1.2" fill={fg} />
+          </svg>
+        );
+      }
+      if (cta === 'share') {
+        return (
+          <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none">
+            <circle cx="18" cy="5" r="2.5" stroke={fg} strokeWidth="2" />
+            <circle cx="6" cy="12" r="2.5" stroke={fg} strokeWidth="2" />
+            <circle cx="18" cy="19" r="2.5" stroke={fg} strokeWidth="2" />
+            <path d="M8.4 10.9 15.6 6.1M8.4 13.1l7.2 4.8" stroke={fg} strokeWidth="2" />
+          </svg>
+        );
+      }
+      return (
+        <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none">
+          <path
+            d="M12 3l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L4.8 8.3l5-.7L12 3Z"
+            fill="#FACC15"
+            stroke={fg}
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    };
+
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: bg,
+          border: `3px solid ${border}`,
+          borderBottomWidth: Math.max(5, Math.round(h * 0.08)),
+          borderRadius: Math.min(26, Math.round(h * 0.4)),
+          boxShadow: '0 8px 20px rgba(15, 23, 42, 0.14)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: Math.max(10, Math.round(h * 0.18)),
+          padding: '0 18px',
+          color: fg,
+          fontFamily: '"Plus Jakarta Sans", sans-serif',
+          fontWeight: 800,
+          fontSize: Math.min(28, Math.max(15, Math.round(h * 0.34))),
+          letterSpacing: '0.03em',
+          boxSizing: 'border-box',
+        }}
+      >
+        {renderIcon()}
+        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {label}
+        </span>
+      </div>
+    );
+  }
+
+  if (shape.kind === 'timeline-axis') {
+    const events = meta?.timelineEvents ?? [];
+    const accent = meta?.accentColor || shape.stroke || '#9A3412';
+    const n = Math.max(1, events.length);
+    return (
+      <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+        <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: '100%', overflow: 'visible' }}>
+          <line
+            x1={32}
+            y1={h / 2}
+            x2={w - 32}
+            y2={h / 2}
+            stroke={accent}
+            strokeWidth={6}
+            strokeLinecap="round"
+            pathLength={1}
+            style={
+              clampedDraw < 1
+                ? { strokeDasharray: 1, strokeDashoffset: 1 - clampedDraw }
+                : undefined
+            }
+          />
+          <polygon points={`${w - 42},${h / 2 - 12} ${w - 18},${h / 2} ${w - 42},${h / 2 + 12}`} fill={accent} />
+          {events.map((ev, idx) => {
+            const x = n === 1 ? w / 2 : 90 + ((w - 180) * idx) / (n - 1);
+            const above = idx % 2 === 0;
+            const cy = h / 2;
+            const stemEnd = above ? cy - h * 0.25 : cy + h * 0.25;
+            return (
+              <g key={idx}>
+                <line x1={x} y1={cy} x2={x} y2={stemEnd} stroke={accent} strokeWidth={3} strokeDasharray="5 4" />
+                <circle cx={x} cy={cy} r={14} fill="#FFFFFF" stroke={accent} strokeWidth={5} />
+                <rect
+                  x={x - 54}
+                  y={above ? cy + 16 : cy - 48}
+                  width={108}
+                  height={32}
+                  rx={16}
+                  fill={accent}
+                />
+                <text
+                  x={x}
+                  y={above ? cy + 38 : cy - 26}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontFamily="Plus Jakarta Sans, sans-serif"
+                  fontSize={18}
+                  fontWeight={800}
+                >
+                  {ev.year}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    );
+  }
 
   if (shape.kind === 'highlighter') {
     return (

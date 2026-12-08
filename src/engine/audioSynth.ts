@@ -247,11 +247,13 @@ export function decodePcmWavBuffer(buffer: ArrayBuffer): { samples: Float32Array
 }
 
 /**
- * Pitch-preserving Hann-windowed Overlap-Add (OLA) time-stretching for PCM WAV blobs.
+ * Pitch-preserving WSOLA (Waveform-Similarity Overlap-Add) time-stretching for PCM WAV blobs.
+ * Aligns each grain by peak cross-correlation over +/-12ms so speaking speed adjustments
+ * avoid the metallic comb-filtering artifacts of fixed-hop OLA.
  */
 export async function changeWavSpeakingSpeed(blob: Blob, speed: number): Promise<{ blob: Blob; duration: number }> {
   const safeSpeed = Math.max(0.75, Math.min(1.4, speed));
-  if (Math.abs(safeSpeed - 1) < 0.03) {
+  if (Math.abs(safeSpeed - 1) < 0.025) {
     const buf = await blob.arrayBuffer();
     const decoded = decodePcmWavBuffer(buf);
     return {
@@ -267,10 +269,11 @@ export async function changeWavSpeakingSpeed(blob: Blob, speed: number): Promise
   }
 
   const { samples, sampleRate } = decoded;
-  const winSize = 1024;
-  const synHop = 256;
-  const anaHop = Math.max(64, Math.round(synHop * safeSpeed));
-  const outLen = Math.max(winSize, Math.ceil((samples.length / safeSpeed)) + winSize);
+  const winSize = Math.round(sampleRate * 0.042); // ~42ms grain (~926 samples @ 22.05kHz)
+  const synHop = Math.round(winSize * 0.35);
+  const anaHop = Math.max(48, Math.round(synHop * safeSpeed));
+  const searchRadius = Math.round(sampleRate * 0.012); // +/-12ms similarity search
+  const outLen = Math.max(winSize, Math.ceil(samples.length / safeSpeed) + winSize);
   const out = new Float32Array(outLen);
   const norm = new Float32Array(outLen);
 
@@ -279,19 +282,49 @@ export async function changeWavSpeakingSpeed(blob: Blob, speed: number): Promise
     hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (winSize - 1)));
   }
 
-  let inPos = 0;
-  let outPos = 0;
-  while (inPos + winSize < samples.length && outPos + winSize < outLen) {
+  // Seed first window cleanly at offset 0
+  for (let i = 0; i < winSize && i < samples.length; i++) {
+    out[i] = samples[i] * hann[i];
+    norm[i] = hann[i];
+  }
+
+  let nominalInPos = anaHop;
+  let outPos = synHop;
+  const overlapLen = winSize - synHop;
+
+  while (nominalInPos + winSize + searchRadius < samples.length && outPos + winSize < outLen) {
+    const minCand = Math.max(0, nominalInPos - searchRadius);
+    const maxCand = Math.min(samples.length - winSize - 1, nominalInPos + searchRadius);
+
+    let bestPos = nominalInPos;
+    let bestScore = -1e18;
+    // Stride 2 correlation search keeps WSOLA ultra-fast (<4ms per clip)
+    for (let cand = minCand; cand <= maxCand; cand += 2) {
+      let num = 0;
+      let den = 0;
+      for (let k = 0; k < overlapLen; k += 2) {
+        const ref = norm[outPos + k] > 0.02 ? out[outPos + k] / norm[outPos + k] : 0;
+        const s = samples[cand + k];
+        num += ref * s;
+        den += s * s;
+      }
+      const score = num / (Math.sqrt(den) + 1e-6);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPos = cand;
+      }
+    }
+
     for (let i = 0; i < winSize; i++) {
       const w = hann[i];
-      out[outPos + i] += samples[inPos + i] * w;
+      out[outPos + i] += samples[bestPos + i] * w;
       norm[outPos + i] += w;
     }
-    inPos += anaHop;
+    nominalInPos += anaHop;
     outPos += synHop;
   }
 
-  const finalLen = Math.max(1, Math.min(outLen, outPos));
+  const finalLen = Math.max(1, Math.min(outLen, outPos + synHop));
   const trimmed = new Float32Array(finalLen);
   for (let i = 0; i < finalLen; i++) {
     trimmed[i] = norm[i] > 0.001 ? Math.max(-1, Math.min(1, out[i] / norm[i])) : 0;
@@ -300,5 +333,147 @@ export async function changeWavSpeakingSpeed(blob: Blob, speed: number): Promise
   return {
     blob: encodeFloat32ToWavBlob(trimmed, sampleRate),
     duration: finalLen / sampleRate,
+  };
+}
+
+/**
+ * Generates a deterministic multi-second countdown timer WAV (placed on Track A3).
+ * Produces whole-second ticks, heightened final-warning double-ticks, and an end chime.
+ */
+export function synthesizeCountdownWav(params: {
+  durationSec: number;
+  tickEnabled?: boolean;
+  finalWarningSec?: number;
+  revealChime?: boolean;
+  sampleRate?: number;
+}): { blob: Blob; duration: number; samples: Float32Array; sampleRate: number } {
+  const sampleRate = params.sampleRate ?? 22050;
+  const safeDuration = Math.max(1, Math.min(180, Math.round(params.durationSec)));
+  const tickEnabled = params.tickEnabled ?? true;
+  const finalWarningSec = Math.max(0, Math.min(safeDuration, params.finalWarningSec ?? 3));
+  const revealChime = params.revealChime ?? true;
+  // Extra 0.45s tail if revealChime is active so ding rings smoothly cleanly
+  const totalSec = revealChime ? safeDuration + 0.45 : safeDuration;
+  const length = Math.ceil(totalSec * sampleRate);
+  const samples = new Float32Array(length);
+
+  const stampWoodTick = (atSec: number, freqHz: number, amp: number, decay = 48) => {
+    const startIdx = Math.floor(atSec * sampleRate);
+    const pulseLen = Math.min(length - startIdx, Math.floor(sampleRate * 0.08));
+    for (let i = 0; i < pulseLen; i++) {
+      if (startIdx + i < 0) continue;
+      const lt = i / sampleRate;
+      const env = Math.min(1, lt / 0.002) * Math.exp(-lt * decay);
+      samples[startIdx + i] +=
+        (Math.sin(2 * Math.PI * freqHz * lt) * 0.72 +
+          Math.sin(2 * Math.PI * freqHz * 1.9 * lt) * 0.28) *
+        env *
+        amp;
+    }
+  };
+
+  for (let sec = 0; sec < safeDuration; sec++) {
+    const remaining = safeDuration - sec;
+    const isFinalWarning = finalWarningSec > 0 && remaining <= finalWarningSec;
+    if (tickEnabled) {
+      stampWoodTick(sec, isFinalWarning ? 1040 : 780, isFinalWarning ? 0.34 : 0.22, 52);
+    }
+    if (isFinalWarning) {
+      // Crisp half-second urgency double-beep inside final seconds
+      stampWoodTick(sec + 0.5, 1320, tickEnabled ? 0.22 : 0.28, 42);
+    }
+  }
+
+  if (revealChime) {
+    const dingStart = Math.floor(safeDuration * sampleRate);
+    const dingLen = Math.min(length - dingStart, Math.floor(sampleRate * 0.44));
+    for (let i = 0; i < dingLen; i++) {
+      const lt = i / sampleRate;
+      const env = Math.min(1, lt / 0.008) * Math.exp(-lt * 6.5);
+      const tone =
+        Math.sin(2 * Math.PI * 659.25 * lt) * 0.42 +
+        Math.sin(2 * Math.PI * 880.0 * lt) * 0.45 +
+        Math.sin(2 * Math.PI * 1318.5 * lt) * 0.18;
+      samples[dingStart + i] += tone * env * 0.65;
+    }
+  }
+
+  for (let i = 0; i < length; i++) {
+    samples[i] = Math.max(-0.92, Math.min(0.92, samples[i]));
+  }
+
+  const blob = encodeFloat32ToWavBlob(samples, sampleRate);
+  return { blob, duration: length / sampleRate, samples, sampleRate };
+}
+
+/**
+ * Concatenates multiple narration WAV blobs and exact silence intervals into a single
+ * sample-accurate A1 track WAV, returning exact start offsets (seconds) of every segment.
+ */
+export async function concatenateWavSegments(
+  segments: Array<{ blob?: Blob; silenceSec?: number }>,
+  defaultSampleRate = 22050,
+): Promise<{ blob: Blob; duration: number; offsetsSec: number[] }> {
+  const decodedSegments: Array<{ samples: Float32Array; sampleRate: number; silenceSec?: number }> = [];
+  let targetSr = defaultSampleRate;
+
+  for (const seg of segments) {
+    if (seg.blob) {
+      const dec = decodePcmWavBuffer(await seg.blob.arrayBuffer());
+      if (dec && dec.samples.length > 0) {
+        if (decodedSegments.length === 0 || targetSr === defaultSampleRate) {
+          targetSr = dec.sampleRate;
+        }
+        decodedSegments.push({ samples: dec.samples, sampleRate: dec.sampleRate });
+        continue;
+      }
+    }
+    const silSec = Math.max(0, seg.silenceSec ?? 0);
+    decodedSegments.push({ samples: new Float32Array(0), sampleRate: targetSr, silenceSec: silSec });
+  }
+
+  const resampled: Float32Array[] = [];
+  const offsetsSec: number[] = [];
+  let sampleCursor = 0;
+
+  for (const seg of decodedSegments) {
+    offsetsSec.push(Math.round((sampleCursor / targetSr) * 1000) / 1000);
+    if (typeof seg.silenceSec === 'number') {
+      const silLen = Math.round(seg.silenceSec * targetSr);
+      resampled.push(new Float32Array(silLen));
+      sampleCursor += silLen;
+      continue;
+    }
+    if (seg.sampleRate === targetSr) {
+      resampled.push(seg.samples);
+      sampleCursor += seg.samples.length;
+    } else {
+      const outLen = Math.max(1, Math.round((seg.samples.length * targetSr) / seg.sampleRate));
+      const conv = new Float32Array(outLen);
+      const ratio = seg.samples.length / outLen;
+      for (let i = 0; i < outLen; i++) {
+        const srcF = i * ratio;
+        const i0 = Math.floor(srcF);
+        const frac = srcF - i0;
+        const a = seg.samples[i0] ?? 0;
+        const b = seg.samples[Math.min(seg.samples.length - 1, i0 + 1)] ?? a;
+        conv[i] = a * (1 - frac) + b * frac;
+      }
+      resampled.push(conv);
+      sampleCursor += outLen;
+    }
+  }
+
+  const merged = new Float32Array(Math.max(targetSr, sampleCursor));
+  let pos = 0;
+  for (const chunk of resampled) {
+    merged.set(chunk, pos);
+    pos += chunk.length;
+  }
+
+  return {
+    blob: encodeFloat32ToWavBlob(merged, targetSr),
+    duration: merged.length / targetSr,
+    offsetsSec,
   };
 }

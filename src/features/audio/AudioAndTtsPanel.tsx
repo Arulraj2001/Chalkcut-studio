@@ -15,8 +15,9 @@ import {
   CURATED_VOICE_MODELS,
   downloadVoiceModel,
   generatePiperNarration,
+  getVoicesForLanguage,
   listInstalledVoiceIds,
-  previewWithBrowserSpeech,
+  previewVoiceSample,
   removeVoiceModel,
   stopBrowserSpeech,
   type TtsProgressEvent,
@@ -40,6 +41,10 @@ export const AudioAndTtsPanel: React.FC = () => {
     'Welcome to this lesson. Today we explore how every visual step connects together clearly.',
   );
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(CURATED_VOICE_MODELS[0].id);
+  const [autoPreviewOnSelect, setAutoPreviewOnSelect] = useState<boolean>(true);
+  const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
+  const [missingOsPreviewVoice, setMissingOsPreviewVoice] = useState<boolean>(false);
+  const [loadingNeuralPreview, setLoadingNeuralPreview] = useState<boolean>(false);
   const [installedVoices, setInstalledVoices] = useState<string[]>([]);
   const [progressEvent, setProgressEvent] = useState<TtsProgressEvent | null>(null);
   const [busyVoiceId, setBusyVoiceId] = useState<string | null>(null);
@@ -225,19 +230,61 @@ export const AudioAndTtsPanel: React.FC = () => {
       {subTab === 'tts' && (
         <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
           <div>
-            <label htmlFor="tts-voice-select" className="block text-xs font-semibold text-slate-700">
-              Local Voice Model
-            </label>
+            <div className="flex items-center justify-between">
+              <label htmlFor="tts-voice-select" className="block text-xs font-semibold text-slate-700">
+                Local Neural Voice Model ({CURATED_VOICE_MODELS.length})
+              </label>
+              <label className="inline-flex items-center gap-1 text-[10px] text-slate-500 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoPreviewOnSelect}
+                  onChange={(e) => setAutoPreviewOnSelect(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                <span>Preview on select</span>
+              </label>
+            </div>
             <select
               id="tts-voice-select"
               value={selectedVoiceId}
-              onChange={(e) => setSelectedVoiceId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedVoiceId(nextId);
+                setMissingOsPreviewVoice(false);
+                if (autoPreviewOnSelect) {
+                  setPreviewPlaying(true);
+                  void previewVoiceSample({
+                    voiceId: nextId,
+                    onEnded: () => setPreviewPlaying(false),
+                  }).then((res) => {
+                    if (res.source === 'missing-os-voice') {
+                      setMissingOsPreviewVoice(true);
+                      setWarning(
+                        `${res.label}: Browser OS has no matching ${res.missingGender === 'male' ? 'Male' : 'Female'} preview voice. Use "Load & Play Neural Voice" below or click Generate Speech.`,
+                      );
+                    } else {
+                      setMissingOsPreviewVoice(false);
+                      setWarning(null);
+                    }
+                  });
+                }
+              }}
               className="mt-1 w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
             >
-              {CURATED_VOICE_MODELS.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label} {installedVoices.includes(v.id) ? '(Installed)' : `(~${v.estimatedSizeMb} MB)`}
-                </option>
+              {(
+                [
+                  ['en', 'English (US / UK / IN · Male & Female)'],
+                  ['hi', 'Hindi · हिन्दी (Male & Female)'],
+                  ['ta', 'Tamil · தமிழ் (Male & Female)'],
+                ] as const
+              ).map(([grp, grpLabel]) => (
+                <optgroup key={grp} label={grpLabel}>
+                  {getVoicesForLanguage(grp).map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} {installedVoices.includes(v.id) ? '(Installed)' : `(~${v.estimatedSizeMb} MB)`}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
             {selectedVoiceSpec && (
@@ -272,17 +319,42 @@ export const AudioAndTtsPanel: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => previewWithBrowserSpeech(narrationText, selectedVoiceSpec?.languageCode ?? 'en-US')}
-              title="Quick browser SpeechSynthesis preview (not downloadable)"
-              aria-label="Quick browser voice preview"
-              className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              onClick={() => {
+                setPreviewPlaying(true);
+                setMissingOsPreviewVoice(false);
+                void previewVoiceSample({
+                  voiceId: selectedVoiceId,
+                  customText: narrationText,
+                  onEnded: () => setPreviewPlaying(false),
+                }).then((res) => {
+                  if (res.source === 'missing-os-voice') {
+                    setMissingOsPreviewVoice(true);
+                    setWarning(
+                      `${res.label}: Browser OS has no matching ${res.missingGender === 'male' ? 'Male' : 'Female'} preview voice. Use "Load & Play Neural Voice" below or click Generate Speech.`,
+                    );
+                  } else {
+                    setMissingOsPreviewVoice(false);
+                    setWarning(null);
+                  }
+                });
+              }}
+              title="Preview voice (uses neural ONNX if cached, or OS SpeechSynthesis)"
+              aria-label="Preview voice"
+              className={`inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border ${
+                previewPlaying
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
             >
               <Play className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => stopBrowserSpeech()}
-              title="Stop quick preview"
+              onClick={() => {
+                stopBrowserSpeech();
+                setPreviewPlaying(false);
+              }}
+              title="Stop voice preview"
               aria-label="Stop browser voice preview"
               className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
             >
@@ -306,8 +378,41 @@ export const AudioAndTtsPanel: React.FC = () => {
           )}
 
           {warning && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 leading-relaxed">
-              {warning}
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 leading-relaxed space-y-1.5">
+              <p>{warning}</p>
+              {missingOsPreviewVoice && (
+                <button
+                  type="button"
+                  disabled={loadingNeuralPreview}
+                  onClick={() => {
+                    setLoadingNeuralPreview(true);
+                    setPreviewPlaying(true);
+                    void previewVoiceSample({
+                      voiceId: selectedVoiceId,
+                      customText: narrationText,
+                      allowDownload: true,
+                      onProgress: setProgressEvent,
+                      onEnded: () => setPreviewPlaying(false),
+                    })
+                      .then(() => {
+                        setMissingOsPreviewVoice(false);
+                        setWarning(null);
+                        return listInstalledVoiceIds().then(setInstalledVoices);
+                      })
+                      .catch((err) => {
+                        setPreviewPlaying(false);
+                        setWarning(err instanceof Error ? err.message : 'Unable to download neural voice.');
+                      })
+                      .finally(() => {
+                        setLoadingNeuralPreview(false);
+                        setProgressEvent(null);
+                      });
+                  }}
+                  className="font-semibold underline text-blue-700 hover:text-blue-900 disabled:opacity-50"
+                >
+                  {loadingNeuralPreview ? 'Downloading neural voice...' : 'Load & Play Neural Voice'}
+                </button>
+              )}
             </div>
           )}
 
@@ -353,7 +458,7 @@ export const AudioAndTtsPanel: React.FC = () => {
               <span>Local ONNX Voice Cache (OPFS)</span>
             </div>
             <p className="mt-1">
-              Voice models download only when you click Install (~28–65 MB each) and stay cached
+              Voice models download only when you click Install (~60–73 MB each) and stay cached
               locally in your browser for offline speech synthesis.
             </p>
           </div>

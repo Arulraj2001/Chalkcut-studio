@@ -8,11 +8,13 @@ import type { Project } from '../types/project';
 import {
   evaluateAudioVolumeAtTime,
   evaluateClipAtTime,
+  evaluateCountdownState,
   evaluateSceneTransition,
   getProjectDuration,
   getSceneAtTime,
   secondsToFrames,
 } from './timelineMath';
+import { buildTimedCaptionsForProject, getActiveCaptionAtTime } from './captionEngine';
 import {
   EducationalVideoComposition,
   type EducationalCompositionProps,
@@ -622,6 +624,8 @@ async function renderViaCanvasFallback(params: {
   const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
   const sx = width / project.settings.width;
   const sy = height / project.settings.height;
+  const capSettings = project.settings.captions;
+  const captionCues = capSettings?.enabled ? buildTimedCaptionsForProject(project) : [];
   const startWall = performance.now();
 
   for (let f = 0; f < durationInFrames; f++) {
@@ -753,13 +757,182 @@ async function renderViaCanvasFallback(params: {
           ctx.moveTo(bw * 0.35, 0);
           ctx.lineTo(bw * 0.2, bh * 0.22);
           ctx.stroke();
+        } else if (sk.kind === 'countdown-ring') {
+          const ts = evaluateCountdownState(clip, t);
+          const rad = Math.max(12, Math.min(bw, bh) * 0.39);
+          const col = ts.isFinished
+            ? '#16A34A'
+            : ts.isWarning
+              ? '#DC2626'
+              : sk.sketchMeta?.accentColor || sk.stroke || '#2563EB';
+          ctx.beginPath();
+          ctx.arc(0, 0, rad, 0, Math.PI * 2);
+          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : '#FFFFFF';
+          ctx.fill();
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = Math.max(4, Math.min(bw, bh) * 0.085);
+          ctx.stroke();
+
+          if (ts.remainingFraction > 0.005) {
+            ctx.beginPath();
+            ctx.arc(0, 0, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ts.remainingFraction);
+            ctx.strokeStyle = col;
+            ctx.lineWidth = Math.max(4, Math.min(bw, bh) * 0.095);
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = col;
+          ctx.font = `800 ${Math.max(14, Math.round(Math.min(bw, bh) * (ts.isFinished ? 0.16 : 0.31)))}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ts.isFinished ? sk.sketchMeta?.timerCompleteLabel || 'TIME UP' : `${ts.remainingSec}s`, 0, 0);
+        } else if (sk.kind === 'countdown-bar') {
+          const ts = evaluateCountdownState(clip, t);
+          const col = ts.isFinished
+            ? '#16A34A'
+            : ts.isWarning
+              ? '#DC2626'
+              : sk.sketchMeta?.accentColor || sk.stroke || '#2563EB';
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh / 2);
+          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : '#E2E8F0';
+          ctx.fill();
+          const fillW = Math.max(0, (bw - 8) * ts.remainingFraction);
+          if (fillW > 2) {
+            ctx.beginPath();
+            ctx.roundRect(-bw / 2 + 4, -bh / 2 + 4, fillW, Math.max(4, bh - 8), bh / 2);
+            ctx.fillStyle = col;
+            ctx.fill();
+          }
+          ctx.fillStyle = ts.remainingFraction > 0.85 ? '#FFFFFF' : '#0F172A';
+          ctx.font = `800 ${Math.max(12, Math.round(bh * 0.48))}px monospace`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ts.isFinished ? sk.sketchMeta?.timerCompleteLabel || 'ANSWER!' : `${ts.remainingSec}s`, bw / 2 - 14 * sx, 0);
+        } else if (sk.kind === 'mcq-option-card') {
+          const optState = sk.sketchMeta?.optionState ?? 'neutral';
+          const letter = sk.sketchMeta?.optionLetter ?? 'A';
+          const cardBg =
+            optState === 'correct'
+              ? '#DCFCE7'
+              : optState === 'incorrect'
+                ? '#FEE2E2'
+                : optState === 'dimmed'
+                  ? '#F8FAFC'
+                  : sk.fill && sk.fill !== 'transparent'
+                    ? sk.fill
+                    : '#FFFFFF';
+          const borderCol =
+            optState === 'correct'
+              ? '#16A34A'
+              : optState === 'incorrect'
+                ? '#EF4444'
+                : sk.stroke || '#CBD5E1';
+          if (optState === 'dimmed') ctx.globalAlpha *= 0.56;
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, (sk.borderRadius || 16) * sx);
+          ctx.fillStyle = cardBg;
+          ctx.fill();
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = Math.max(2, (optState === 'correct' ? 4 : sk.strokeWidth || 2) * sx);
+          ctx.stroke();
+
+          const pillSize = Math.max(28, Math.round(bh * 0.58));
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2 + 12 * sx, -pillSize / 2, pillSize * 1.15, pillSize, 10 * sx);
+          ctx.fillStyle = optState === 'correct' ? '#16A34A' : optState === 'incorrect' ? '#DC2626' : (sk.sketchMeta?.accentColor || '#1D4ED8');
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `800 ${Math.max(12, Math.round(bh * 0.34))}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(optState === 'correct' ? `${letter} ✓` : letter, -bw / 2 + 12 * sx + (pillSize * 1.15) / 2, 0);
+        } else if (sk.kind === 'scoreboard-card') {
+          const score = sk.sketchMeta?.scoreSummary;
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, (sk.borderRadius || 18) * sx);
+          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : '#0F172A';
+          ctx.fill();
+          ctx.strokeStyle = sk.sketchMeta?.accentColor || sk.stroke || '#FACC15';
+          ctx.lineWidth = Math.max(2, 3 * sx);
+          ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 ${Math.max(12, Math.round(bh * 0.30))}px sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            score?.questionIndex
+              ? `Q${score.questionIndex}/${score.totalQuestions}`
+              : `${score?.totalQuestions ?? 0} ${score?.totalQuestions === 1 ? 'Question' : 'Questions'}`,
+            -bw / 2 + 16 * sx,
+            0,
+          );
+          ctx.fillStyle = '#FACC15';
+          ctx.textAlign = 'right';
+          ctx.fillText(`+${score?.pointsPerCorrect ?? 1} / ${score?.negativeMark ? `-${score.negativeMark}` : 'No Neg'} · Max ${score?.maxScore ?? 0}`, bw / 2 - 16 * sx, 0);
+        } else if (sk.kind === 'badge-pill' || sk.kind === 'keycap' || sk.kind === 'cta-pill') {
+          const rx = sk.kind === 'badge-pill' ? Math.min(bw, bh) / 2 : sk.kind === 'cta-pill' ? Math.min(24 * sx, bh * 0.38) : 10 * sx;
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, rx);
+          const defaultBg =
+            sk.kind === 'keycap' ? '#FFFFFF' : sk.kind === 'cta-pill' ? '#DC2626' : '#DBEAFE';
+          ctx.fillStyle = sk.fill && sk.fill !== 'transparent' ? sk.fill : defaultBg;
+          ctx.fill();
+          ctx.strokeStyle = sk.stroke || '#1E3A8A';
+          ctx.lineWidth = Math.max(2, (sk.strokeWidth || 2.5) * sx);
+          ctx.stroke();
+          if (sk.sketchMeta?.badgeText) {
+            ctx.fillStyle =
+              sk.kind === 'keycap'
+                ? '#0F172A'
+                : sk.sketchMeta?.accentColor
+                  ? sk.sketchMeta.accentColor
+                  : sk.kind === 'cta-pill' && (sk.fill || '').toUpperCase() === '#DC2626'
+                    ? '#FFFFFF'
+                    : (sk.stroke || '#1E3A8A');
+            ctx.font = `800 ${Math.max(12, Math.round(bh * (sk.kind === 'cta-pill' ? 0.34 : 0.42)))}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(sk.sketchMeta.badgeText, 0, 0, bw * 0.9);
+          }
+        } else if (sk.kind === 'timeline-axis') {
+          const accent = sk.sketchMeta?.accentColor || sk.stroke || '#9A3412';
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = Math.max(3, 5 * sx);
+          ctx.beginPath();
+          ctx.moveTo(-bw * 0.46, 0);
+          ctx.lineTo(bw * 0.46, 0);
+          ctx.stroke();
+          const evs = sk.sketchMeta?.timelineEvents ?? [];
+          evs.forEach((ev, idx) => {
+            const x = evs.length === 1 ? 0 : -bw * 0.36 + (bw * 0.72 * idx) / (evs.length - 1);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(x, 0, Math.max(6, 10 * sx), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = accent;
+            ctx.font = `700 ${Math.max(11, Math.round(16 * sy))}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText(ev.year, x, idx % 2 === 0 ? 22 * sy : -16 * sy, 100 * sx);
+          });
         } else {
           if (sk.fill && sk.fill !== 'transparent') {
             ctx.fillStyle = sk.fill;
             ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
           }
-          if (sk.strokeWidth > 0 || sk.kind === 'sketch-box' || sk.kind === 'sketch-table' || sk.kind === 'stamp') {
-            ctx.strokeStyle = sk.stroke || '#0F172A';
+          if (
+            sk.strokeWidth > 0 ||
+            sk.kind === 'sketch-box' ||
+            sk.kind === 'sketch-table' ||
+            sk.kind === 'stamp' ||
+            sk.kind === 'concept-card' ||
+            sk.kind === 'formula-card' ||
+            sk.kind === 'callout-banner' ||
+            sk.kind === 'before-after-card'
+          ) {
+            ctx.strokeStyle = sk.sketchMeta?.accentColor || sk.stroke || '#0F172A';
             ctx.lineWidth = Math.max(2, (sk.strokeWidth || 3) * sx);
             ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
           }
@@ -812,6 +985,39 @@ async function renderViaCanvasFallback(params: {
       ctx.fillRect(0, 0, width, height);
     }
     ctx.restore();
+
+    if (capSettings?.enabled && captionCues.length > 0) {
+      const cap = getActiveCaptionAtTime(captionCues, t);
+      if (cap) {
+        const sizeScale = capSettings.fontSize === 'sm' ? 0.85 : capSettings.fontSize === 'lg' ? 1.2 : 1;
+        const capFs = Math.max(16, Math.round(Math.min(width, height) * 0.03 * sizeScale));
+        const isHighlight = capSettings.style === 'highlight';
+        const isBar = capSettings.style === 'subtitle-bar';
+        const isTop = capSettings.position === 'top';
+        ctx.save();
+        ctx.font = `${isHighlight ? 700 : 600} ${capFs}px "Noto Sans Tamil", "Noto Sans Devanagari", "DM Sans", sans-serif`;
+        const maxBoxW = isBar ? width : width * 0.82;
+        const metrics = ctx.measureText(cap.text);
+        const boxW = isBar ? width : Math.min(maxBoxW, Math.max(width * 0.25, metrics.width + 44 * sx));
+        const boxH = capFs * 1.8;
+        const boxX = width / 2 - boxW / 2;
+        const boxY = isTop ? (isBar ? 0 : height * 0.035) : (isBar ? height - boxH : height * 0.962 - boxH);
+        ctx.fillStyle = isHighlight ? '#FEF08A' : 'rgba(15, 23, 42, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, boxW, boxH, isBar ? 0 : 12 * sx);
+        ctx.fill();
+        if (isHighlight) {
+          ctx.strokeStyle = '#CA8A04';
+          ctx.lineWidth = Math.max(1.5, 2 * sx);
+          ctx.stroke();
+        }
+        ctx.fillStyle = isHighlight ? '#0F172A' : '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cap.text, width / 2, boxY + boxH / 2, boxW - 28 * sx);
+        ctx.restore();
+      }
+    }
 
     if (f % 3 === 0 || f === durationInFrames - 1) {
       const elapsed = performance.now() - startWall;

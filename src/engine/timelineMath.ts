@@ -498,3 +498,34 @@ export function validatePortableProject(raw: unknown): { ok: true; bundle: Porta
   }
   return { ok: true, bundle: raw as PortableProjectBundle };
 }
+
+export interface CountdownVisualState {
+  totalSec: number;
+  elapsedSec: number;
+  remainingSec: number;
+  remainingFraction: number;
+  isWarning: boolean;
+  isFinished: boolean;
+}
+
+/**
+ * Deterministic countdown evaluation shared identically by Remotion SVG preview,
+ * WebCodecs MP4 renderer, and Canvas 2D fallback export.
+ */
+export function evaluateCountdownState(clip: Pick<Clip, 'startTime' | 'duration' | 'shapeStyle'>, globalTimeSec: number): CountdownVisualState {
+  const meta = clip.shapeStyle?.sketchMeta;
+  const totalSec = Math.max(1, meta?.timerTotalSec ?? clip.duration);
+  const elapsedSec = Math.max(0, Math.min(totalSec, globalTimeSec - clip.startTime));
+  const rawRemaining = Math.max(0, totalSec - elapsedSec);
+  const remainingSec = rawRemaining <= 0.02 ? 0 : Math.ceil(rawRemaining);
+  const remainingFraction = Math.max(0, Math.min(1, rawRemaining / totalSec));
+  const warningThreshold = meta?.timerWarningSec ?? 3;
+  return {
+    totalSec,
+    elapsedSec,
+    remainingSec,
+    remainingFraction,
+    isWarning: remainingSec > 0 && remainingSec <= warningThreshold,
+    isFinished: remainingSec === 0,
+  };
+}

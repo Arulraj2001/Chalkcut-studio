@@ -392,6 +392,59 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
                 >
                   + Add Pointer Arrow (V2)
                 </button>
+                <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-600">Welcome &amp; YouTube CTAs (V4)</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addShapeToActiveScene('cta-pill', '#EEF2FF', playheadSec, {
+                          ctaKind: 'welcome',
+                          label: 'WELCOME LEARNERS!',
+                        })
+                      }
+                      className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-indigo-800 hover:border-indigo-500"
+                    >
+                      + Welcome
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addShapeToActiveScene('cta-pill', '#EFF6FF', playheadSec, {
+                          ctaKind: 'like',
+                          label: 'LIKE THIS LESSON',
+                        })
+                      }
+                      className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-blue-700 hover:border-blue-500"
+                    >
+                      + Like
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addShapeToActiveScene('cta-pill', '#DC2626', playheadSec, {
+                          ctaKind: 'subscribe',
+                          label: 'SUBSCRIBE',
+                        })
+                      }
+                      className="min-h-[36px] rounded-lg border border-red-200 bg-red-50 px-2 text-xs font-semibold text-red-700 hover:border-red-500"
+                    >
+                      + Subscribe
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addShapeToActiveScene('cta-pill', '#FFFBEB', playheadSec, {
+                          ctaKind: 'comment',
+                          label: 'COMMENT BELOW',
+                        })
+                      }
+                      className="min-h-[36px] rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-semibold text-amber-800 hover:border-amber-500"
+                    >
+                      + Comment
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
             {leftTab === 'audio' && <AudioAndTtsPanel />}
@@ -480,6 +533,18 @@ export const AdvancedTimelineEditor: React.FC<AdvancedTimelineEditorProps> = ({ 
                       className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-left text-xs font-semibold text-slate-800"
                     >
                       + Add Callout Shape (V2)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addShapeToActiveScene('cta-pill', '#DC2626', playheadSec, {
+                          ctaKind: 'subscribe',
+                          label: 'SUBSCRIBE',
+                        })
+                      }
+                      className="w-full min-h-[40px] rounded-lg border border-red-200 bg-red-50 px-3 text-left text-xs font-semibold text-red-700"
+                    >
+                      + Add Subscribe + Bell CTA (V4)
                     </button>
                   </div>
                 )}

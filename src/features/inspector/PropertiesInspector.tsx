@@ -15,9 +15,13 @@ import {
 } from 'lucide-react';
 import {
   AVAILABLE_FONTS,
+  DEFAULT_CAPTION_SETTINGS,
+  type CaptionStyle,
   type Clip,
   type EasingType,
   type KeyframeProperty,
+  type McqQuestionItem,
+  type McqThemeId,
   type MediaAnimationPreset,
   type PaperTheme,
   type Project,
@@ -29,9 +33,13 @@ import { EDUCATIONAL_ILLUSTRATIONS } from '../../data/templates';
 import { createId, framesToSeconds, roundTime } from '../../engine/timelineMath';
 import {
   CURATED_VOICE_MODELS,
-  previewWithBrowserSpeech,
+  getVoicesForLanguage,
+  previewVoiceSample,
+  resolveVoiceModel,
   stopBrowserSpeech,
 } from '../../engine/piperTtsEngine';
+import { buildTimedCaptionsForProject, exportCaptionsToSrt } from '../../engine/captionEngine';
+import { MCQ_THEME_LIST } from '../../engine/mcqThemeRegistry';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface PropertiesInspectorProps {
@@ -64,13 +72,25 @@ const MEDIA_ANIMATIONS: Array<{ value: MediaAnimationPreset; label: string }> = 
 
 const LAYOUT_OPTIONS: Array<{ value: SlideLayoutKind; label: string }> = [
   { value: 'title', label: 'Title Cover' },
+  { value: 'definition', label: 'Definition Card' },
   { value: 'explanation', label: 'Illustrated Study' },
+  { value: 'steps-flow', label: 'Steps Flow' },
+  { value: 'formula-board', label: 'Formula Board' },
+  { value: 'chart-insight', label: 'Chart & Insight' },
+  { value: 'diagram-focal', label: 'Diagram Focal' },
+  { value: 'timeline-track', label: 'Timeline Track' },
+  { value: 'sentence-breakdown', label: 'Grammar Sentence' },
+  { value: 'before-after', label: 'Before / After' },
+  { value: 'grid-puzzle', label: 'Grid & Puzzle' },
+  { value: 'worked-example', label: 'Worked Example' },
+  { value: 'qa-card', label: 'Q&A Flashcard' },
   { value: 'two-column-sketch', label: '2-Column Sketch' },
   { value: 'mind-map', label: 'Mind-Map Flow' },
   { value: 'sketch-table', label: 'Sketchy Table' },
   { value: 'quiz-circle', label: 'MCQ Circle' },
+  { value: 'summary', label: 'Multi-Card Recap' },
   { value: 'sticky-recap', label: 'Sticky Recap' },
-  { value: 'definition', label: 'Definition Card' },
+  { value: 'outro-cta', label: 'Outro CTA (Like · Sub)' },
 ];
 
 const EASING_OPTIONS: Array<{ value: EasingType; label: string }> = [
@@ -97,9 +117,11 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
   const currentFrame = useEditorStore((s) => s.currentFrame);
   const assets = useEditorStore((s) => s.assets);
   const assetUrlMap = useEditorStore((s) => s.assetUrlMap);
+  const updateProjectSettings = useEditorStore((s) => s.updateProjectSettings);
   const updateScene = useEditorStore((s) => s.updateScene);
   const relayoutScene = useEditorStore((s) => s.relayoutScene);
   const regenerateSceneNarration = useEditorStore((s) => s.regenerateSceneNarration);
+  const rebuildMcqScene = useEditorStore((s) => s.rebuildMcqScene);
   const pushToast = useEditorStore((s) => s.pushToast);
   const updateClip = useEditorStore((s) => s.updateClip);
   const batchUpdateSelectedClips = useEditorStore((s) => s.batchUpdateSelectedClips);
@@ -122,7 +144,49 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
   const [sceneSpeed, setSceneSpeed] = useState<number>(1.0);
   const [regenBusy, setRegenBusy] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [scenePreviewHint, setScenePreviewHint] = useState<string | null>(null);
+  const [sceneNeuralLoading, setSceneNeuralLoading] = useState(false);
+  const [mcqDraft, setMcqDraft] = useState<McqQuestionItem | null>(null);
+  const [mcqThemeDraft, setMcqThemeDraft] = useState<McqThemeId>('competitive-exam');
+  const [mcqBusy, setMcqBusy] = useState(false);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
+
+  const selectedClip: Clip | undefined =
+    selectedClipIds.length > 0
+      ? project.clips.find((c) => c.id === selectedClipIds[0])
+      : undefined;
+
+  const activeScene =
+    project.scenes.find((s) => s.id === activeSceneId) ?? project.scenes[0];
+
+  const activeSceneAudioClip = activeScene
+    ? project.clips.find(
+        (c) =>
+          c.type === 'audio' &&
+          c.trackId === 'A1' &&
+          (c.sceneId === activeScene.id || c.id === activeScene.narrationClipId),
+      )
+    : undefined;
+
+  const projectVoiceId =
+    activeSceneAudioClip?.ttsMeta?.voiceId ??
+    project.clips.find((c) => c.type === 'audio' && c.trackId === 'A1' && c.ttsMeta?.voiceId)?.ttsMeta?.voiceId;
+  const activeSceneSpeed = activeSceneAudioClip?.ttsMeta?.speakingSpeed;
+
+  useEffect(() => {
+    if (projectVoiceId) {
+      setSceneVoiceId(resolveVoiceModel(projectVoiceId).id);
+    }
+    if (typeof activeSceneSpeed === 'number' && Number.isFinite(activeSceneSpeed)) {
+      setSceneSpeed(activeSceneSpeed);
+    }
+    setScenePreviewHint(null);
+  }, [activeScene?.id, projectVoiceId, activeSceneSpeed]);
+
+  useEffect(() => {
+    setMcqDraft(activeScene?.mcqMeta ? { ...activeScene.mcqMeta, options: [...activeScene.mcqMeta.options], stages: { ...activeScene.mcqMeta.stages } } : null);
+    setMcqThemeDraft(activeScene?.mcqThemeId ?? project.mcqConfig?.themeId ?? 'competitive-exam');
+  }, [activeScene?.id, activeScene?.mcqMeta, activeScene?.mcqThemeId, project.mcqConfig?.themeId]);
 
   useEffect(() => {
     audioPreviewRef.current?.pause();
@@ -134,14 +198,6 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
       stopBrowserSpeech();
     };
   }, [activeSceneId]);
-
-  const selectedClip: Clip | undefined =
-    selectedClipIds.length > 0
-      ? project.clips.find((c) => c.id === selectedClipIds[0])
-      : undefined;
-
-  const activeScene =
-    project.scenes.find((s) => s.id === activeSceneId) ?? project.scenes[0];
 
   const currentSec = framesToSeconds(currentFrame, project.settings.fps);
 
@@ -377,7 +433,20 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                       void audio.play();
                     } else if (text.trim()) {
                       setPreviewPlaying(true);
-                      previewWithBrowserSpeech(text, 'en-US', () => setPreviewPlaying(false));
+                      void previewVoiceSample({
+                        voiceId: sceneVoiceId,
+                        customText: text,
+                        speed: sceneSpeed,
+                        onEnded: () => setPreviewPlaying(false),
+                      }).then((res) => {
+                        if (res.source === 'missing-os-voice') {
+                          setScenePreviewHint(
+                            `No matching ${res.missingGender === 'male' ? 'Male' : 'Female'} OS preview voice installed.`,
+                          );
+                        } else {
+                          setScenePreviewHint(null);
+                        }
+                      });
                     }
                   }}
                   className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
@@ -403,20 +472,76 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
             className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
           />
 
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              aria-label="Slide voice model"
-              value={sceneVoiceId}
-              onChange={(e) => setSceneVoiceId(e.target.value)}
-              className="min-h-[34px] rounded-md border border-slate-200 bg-white px-2 text-[11px]"
-            >
-              {CURATED_VOICE_MODELS.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </select>
-            <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 text-[11px]">
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Slide voice model"
+                value={sceneVoiceId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSceneVoiceId(nextId);
+                  setScenePreviewHint(null);
+                  setPreviewPlaying(true);
+                  void previewVoiceSample({
+                    voiceId: nextId,
+                    speed: sceneSpeed,
+                    onEnded: () => setPreviewPlaying(false),
+                  }).then((res) => {
+                    if (res.source === 'missing-os-voice') {
+                      setScenePreviewHint(
+                        `No matching ${res.missingGender === 'male' ? 'Male' : 'Female'} OS preview voice installed.`,
+                      );
+                    }
+                  });
+                }}
+                className="flex-1 min-h-[34px] rounded-md border border-slate-200 bg-white px-2 text-[11px]"
+              >
+                {(
+                  [
+                    ['en', 'English (Male & Female)'],
+                    ['hi', 'Hindi · हिन्दी'],
+                    ['ta', 'Tamil · தமிழ்'],
+                  ] as const
+                ).map(([grp, grpLabel]) => (
+                  <optgroup key={grp} label={grpLabel}>
+                    {getVoicesForLanguage(grp).map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="Preview slide voice"
+                title="Preview voice sample"
+                onClick={() => {
+                  if (previewPlaying) {
+                    stopBrowserSpeech();
+                    setPreviewPlaying(false);
+                    return;
+                  }
+                  setPreviewPlaying(true);
+                  setScenePreviewHint(null);
+                  void previewVoiceSample({
+                    voiceId: sceneVoiceId,
+                    speed: sceneSpeed,
+                    onEnded: () => setPreviewPlaying(false),
+                  }).then((res) => {
+                    if (res.source === 'missing-os-voice') {
+                      setScenePreviewHint(
+                        `No matching ${res.missingGender === 'male' ? 'Male' : 'Female'} OS preview voice installed.`,
+                      );
+                    }
+                  });
+                }}
+                className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-blue-600 hover:bg-blue-50"
+              >
+                {previewPlaying ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px]">
               <span className="text-slate-600">Speed</span>
               <input
                 type="range"
@@ -429,6 +554,41 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
               />
               <span className="font-mono tabular-nums text-slate-800">{sceneSpeed.toFixed(1)}x</span>
             </div>
+            {scenePreviewHint && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-amber-700 leading-snug">
+                <span>{scenePreviewHint}</span>
+                <button
+                  type="button"
+                  disabled={sceneNeuralLoading}
+                  onClick={() => {
+                    setSceneNeuralLoading(true);
+                    setPreviewPlaying(true);
+                    void previewVoiceSample({
+                      voiceId: sceneVoiceId,
+                      speed: sceneSpeed,
+                      allowDownload: true,
+                      onProgress: (ev) => setScenePreviewHint(ev.message),
+                      onEnded: () => setPreviewPlaying(false),
+                    })
+                      .then(() => setScenePreviewHint(null))
+                      .catch((err) => {
+                        setPreviewPlaying(false);
+                        setScenePreviewHint(err instanceof Error ? err.message : 'Unable to load neural sample.');
+                      })
+                      .finally(() => setSceneNeuralLoading(false));
+                  }}
+                  className="font-semibold underline text-blue-700 hover:text-blue-900 disabled:opacity-50"
+                >
+                  {sceneNeuralLoading ? 'Loading neural voice...' : 'Load & Play Neural Voice'}
+                </button>
+              </div>
+            )}
+            {activeSceneAudioClip?.ttsMeta?.voiceId &&
+              resolveVoiceModel(activeSceneAudioClip.ttsMeta.voiceId).id !== resolveVoiceModel(sceneVoiceId).id && (
+                <p className="text-[10px] text-amber-700 leading-snug">
+                  Slide WAV currently uses {resolveVoiceModel(activeSceneAudioClip.ttsMeta.voiceId).label}. Click Regenerate Slide Voice-Over below to switch it.
+                </p>
+              )}
           </div>
 
           <button
@@ -471,6 +631,232 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
             <RefreshCw className={`h-3.5 w-3.5 ${regenBusy ? 'animate-spin' : ''}`} />
             <span>{regenBusy ? 'Generating & Syncing...' : 'Regenerate Slide Voice-Over'}</span>
           </button>
+
+          {/* Synced Subtitles / Captions Controls */}
+          {(() => {
+            const cap = project.settings.captions ?? DEFAULT_CAPTION_SETTINGS;
+            const updateCap = (patch: Partial<typeof cap>) =>
+              updateProjectSettings({ captions: { ...cap, ...patch } });
+            return (
+              <div className="border-t border-slate-200 pt-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cap.enabled}
+                      onChange={(e) => updateCap({ enabled: e.target.checked })}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Synced Video Captions</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cues = buildTimedCaptionsForProject(project);
+                      if (cues.length === 0) {
+                        pushToast('info', 'Add narration script text to slides first.');
+                        return;
+                      }
+                      const srt = exportCaptionsToSrt(cues);
+                      const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${project.name.replace(/[^a-z0-9_-]+/gi, '_') || 'captions'}.srt`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="rounded border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Export .SRT
+                  </button>
+                </div>
+                {cap.enabled && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <select
+                      aria-label="Caption style"
+                      value={cap.style}
+                      onChange={(e) => updateCap({ style: e.target.value as CaptionStyle })}
+                      className="min-h-[32px] rounded border border-slate-200 bg-white px-1.5 text-[11px]"
+                    >
+                      <option value="pill">Dark Pill</option>
+                      <option value="subtitle-bar">Bar</option>
+                      <option value="highlight">Note</option>
+                    </select>
+                    <select
+                      aria-label="Caption position"
+                      value={cap.position}
+                      onChange={(e) => updateCap({ position: e.target.value as 'bottom' | 'top' })}
+                      className="min-h-[32px] rounded border border-slate-200 bg-white px-1.5 text-[11px]"
+                    >
+                      <option value="bottom">Bottom</option>
+                      <option value="top">Top</option>
+                    </select>
+                    <select
+                      aria-label="Caption size"
+                      value={cap.fontSize}
+                      onChange={(e) => updateCap({ fontSize: e.target.value as 'sm' | 'md' | 'lg' })}
+                      className="min-h-[32px] rounded border border-slate-200 bg-white px-1.5 text-[11px]"
+                    >
+                      <option value="sm">Small</option>
+                      <option value="md">Medium</option>
+                      <option value="lg">Large</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {mcqDraft && (
+            <div className="border-t border-slate-200 pt-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-900">MCQ Quiz Slide Settings</h4>
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                  {mcqDraft.answerStatus === 'verified' ? 'Verified Key' : 'Verify Answer'}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Question Stem</label>
+                <textarea
+                  rows={2}
+                  value={mcqDraft.question}
+                  onChange={(e) => setMcqDraft({ ...mcqDraft, question: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-200 p-2 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-medium text-slate-600">Options &amp; Correct Answer</label>
+                {mcqDraft.options.map((opt, oIdx) => {
+                  const isCorrect = mcqDraft.correctOptionIndex === oIdx;
+                  const letter = String.fromCharCode(65 + oIdx);
+                  return (
+                    <div key={oIdx} className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMcqDraft({ ...mcqDraft, correctOptionIndex: oIdx, answerStatus: 'verified' })
+                        }
+                        className={`h-6 w-6 shrink-0 rounded text-[11px] font-bold ${
+                          isCorrect
+                            ? 'bg-emerald-600 text-white'
+                            : 'border border-slate-300 bg-white text-slate-700'
+                        }`}
+                        title={`Set Option ${letter} as Correct`}
+                      >
+                        {letter}
+                      </button>
+                      <input
+                        type="text"
+                        value={opt}
+                        onChange={(e) => {
+                          const next = [...mcqDraft.options];
+                          next[oIdx] = e.target.value;
+                          setMcqDraft({ ...mcqDraft, options: next });
+                        }}
+                        className="flex-1 rounded border border-slate-200 px-2 py-1 text-[11px]"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block text-[11px] text-slate-600">
+                  <span>Timer (sec)</span>
+                  <input
+                    type="number"
+                    aria-label="MCQ Timer Seconds"
+                    min={3}
+                    max={180}
+                    value={mcqDraft.timerSeconds}
+                    onChange={(e) =>
+                      setMcqDraft({ ...mcqDraft, timerSeconds: Math.max(3, Number(e.target.value) || 10) })
+                    }
+                    className="mt-0.5 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                  />
+                </label>
+                <label className="block text-[11px] text-slate-600">
+                  <span>MCQ Theme</span>
+                  <select
+                    aria-label="MCQ Slide Theme"
+                    value={mcqThemeDraft}
+                    onChange={(e) => setMcqThemeDraft(e.target.value as McqThemeId)}
+                    className="mt-0.5 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px]"
+                  >
+                    {MCQ_THEME_LIST.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-700">
+                {(
+                  [
+                    ['intro', 'Intro'],
+                    ['countdown', 'Timer'],
+                    ['answerReveal', 'Answer Reveal'],
+                    ['explanation', 'Explanation'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <label key={k} className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mcqDraft.stages[k]}
+                      onChange={(e) =>
+                        setMcqDraft({ ...mcqDraft, stages: { ...mcqDraft.stages, [k]: e.target.checked } })
+                      }
+                    />
+                    <span>{lbl}</span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={mcqBusy}
+                  onClick={() => {
+                    setMcqBusy(true);
+                    void rebuildMcqScene({
+                      sceneId: activeScene.id,
+                      updatedMeta: mcqDraft,
+                      themeId: mcqThemeDraft,
+                      regenerateAudio: false,
+                      voiceId: sceneVoiceId,
+                      speakingSpeed: sceneSpeed,
+                    }).finally(() => setMcqBusy(false));
+                  }}
+                  className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  Apply Layout &amp; Timer
+                </button>
+                <button
+                  type="button"
+                  disabled={mcqBusy}
+                  onClick={() => {
+                    setMcqBusy(true);
+                    void rebuildMcqScene({
+                      sceneId: activeScene.id,
+                      updatedMeta: mcqDraft,
+                      themeId: mcqThemeDraft,
+                      regenerateAudio: true,
+                      voiceId: sceneVoiceId,
+                      speakingSpeed: sceneSpeed,
+                    }).finally(() => setMcqBusy(false));
+                  }}
+                  className="min-h-[34px] rounded-lg bg-amber-600 px-2 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  {mcqBusy ? 'Updating...' : 'Apply & Re-Voice'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -918,6 +1304,119 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({ projec
                       <option value="curved-right">Curved Right</option>
                       <option value="curved-down">Curved Down</option>
                     </select>
+                  </div>
+                )}
+
+                {(selectedClip.shapeStyle.kind === 'badge-pill' ||
+                  selectedClip.shapeStyle.kind === 'keycap' ||
+                  selectedClip.shapeStyle.kind === 'cta-pill') && (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">Pill / CTA / Keycap Text</label>
+                      <input
+                        type="text"
+                        value={selectedClip.shapeStyle.sketchMeta?.badgeText ?? ''}
+                        onChange={(e) =>
+                          updateClip(selectedClip.id, {
+                            shapeStyle: {
+                              ...selectedClip.shapeStyle!,
+                              sketchMeta: {
+                                seed: selectedClip.shapeStyle!.sketchMeta?.seed ?? 42,
+                                ...selectedClip.shapeStyle!.sketchMeta,
+                                badgeText: e.target.value,
+                              },
+                            },
+                          })
+                        }
+                        className="mt-1 w-full min-h-[36px] rounded-md border border-slate-200 px-2.5 text-xs"
+                      />
+                    </div>
+                    {selectedClip.shapeStyle.kind === 'cta-pill' && (
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600">CTA Icon Preset</label>
+                        <select
+                          value={selectedClip.shapeStyle.sketchMeta?.ctaKind ?? 'subscribe'}
+                          onChange={(e) =>
+                            updateClip(selectedClip.id, {
+                              shapeStyle: {
+                                ...selectedClip.shapeStyle!,
+                                sketchMeta: {
+                                  seed: selectedClip.shapeStyle!.sketchMeta?.seed ?? 42,
+                                  ...selectedClip.shapeStyle!.sketchMeta,
+                                  ctaKind: e.target.value as 'welcome' | 'like' | 'subscribe' | 'comment' | 'share',
+                                },
+                              },
+                            })
+                          }
+                          className="mt-1 w-full min-h-[36px] rounded-md border border-slate-200 bg-white px-2 text-xs"
+                        >
+                          <option value="welcome">Welcome Greeting</option>
+                          <option value="like">Like (Thumbs Up)</option>
+                          <option value="subscribe">Subscribe + Bell</option>
+                          <option value="comment">Comment Bubble</option>
+                          <option value="share">Share</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(selectedClip.shapeStyle.kind === 'concept-card' ||
+                  selectedClip.shapeStyle.kind === 'callout-banner' ||
+                  selectedClip.shapeStyle.kind === 'before-after-card') && (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">Card Header Tag</label>
+                      <input
+                        type="text"
+                        value={selectedClip.shapeStyle.sketchMeta?.cardTitle ?? ''}
+                        onChange={(e) =>
+                          updateClip(selectedClip.id, {
+                            shapeStyle: {
+                              ...selectedClip.shapeStyle!,
+                              sketchMeta: {
+                                seed: selectedClip.shapeStyle!.sketchMeta?.seed ?? 42,
+                                ...selectedClip.shapeStyle!.sketchMeta,
+                                cardTitle: e.target.value,
+                              },
+                            },
+                          })
+                        }
+                        className="mt-1 w-full min-h-[36px] rounded-md border border-slate-200 px-2.5 text-xs"
+                      />
+                    </div>
+                    {selectedClip.shapeStyle.kind !== 'concept-card' && (
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600">Callout Tone</label>
+                        <select
+                          value={selectedClip.shapeStyle.sketchMeta?.cardVariant ?? 'default'}
+                          onChange={(e) =>
+                            updateClip(selectedClip.id, {
+                              shapeStyle: {
+                                ...selectedClip.shapeStyle!,
+                                sketchMeta: {
+                                  seed: selectedClip.shapeStyle!.sketchMeta?.seed ?? 42,
+                                  ...selectedClip.shapeStyle!.sketchMeta,
+                                  cardVariant: e.target.value as
+                                    | 'default'
+                                    | 'warning'
+                                    | 'incorrect'
+                                    | 'correct'
+                                    | 'shortcut',
+                                },
+                              },
+                            })
+                          }
+                          className="mt-1 w-full min-h-[36px] rounded-md border border-slate-200 bg-white px-2 text-xs"
+                        >
+                          <option value="default">Neutral / Info</option>
+                          <option value="correct">Correct / Green</option>
+                          <option value="incorrect">Incorrect / Red</option>
+                          <option value="warning">Warning / Trap</option>
+                          <option value="shortcut">Shortcut / Amber</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

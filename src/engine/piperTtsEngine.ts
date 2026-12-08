@@ -1,85 +1,484 @@
 import { GoogleGenAI } from '@google/genai';
-import * as piper from '@mintplex-labs/piper-tts-web';
-import type { Progress, VoiceId } from '@mintplex-labs/piper-tts-web';
+import * as ort from 'onnxruntime-web/wasm';
 import {
   changeWavSpeakingSpeed,
+  decodePcmWavBuffer,
   encodeFloat32ToWavBlob,
   synthesizeOfflineCadenceNarration,
 } from './audioSynth';
+import {
+  ensureIndicTinyCached,
+  isIndicTinyModelCached,
+  removeIndicTinyModel,
+  synthesizeIndicTinyChunk,
+} from './indicTinyTtsEngine';
+import { fetchBlobWithProgress, getPiperOpfsDir, readOpfsBlob, writeOpfsBlob } from './opfsStorage';
+import { buildProsodicBeats } from './ttsTextNormalizer';
+import { getMasteringProfileForVoice, masterNarrationPcm } from './voiceMasteringDsp';
+
+export type VoiceGender = 'female' | 'male';
+export type VoiceLangGroup = 'en' | 'hi' | 'ta';
 
 export interface CuratedVoiceModel {
-  id: VoiceId;
+  id: string;
+  modelKey: string;
+  onnxPath: string;
+  /** Optional direct URL override when hosted outside HuggingFace rhasspy/piper-voices. */
+  onnxUrl?: string;
+  configUrl?: string;
+  /** Synthesis architecture ('piper' VITS 22.05kHz or 'indic-tiny' Matcha+Vocos 24kHz HD). */
+  backend?: 'piper' | 'indic-tiny';
+  indicRepo?: string;
+  indicVoiceKey?: 'male' | 'female';
+  speakerId: number;
   label: string;
+  gender: VoiceGender;
+  langGroup: VoiceLangGroup;
   language: string;
-  languageCode: 'en-US' | 'en-GB' | 'ta-IN' | 'hi-IN';
+  languageCode: 'en-US' | 'en-GB' | 'en-IN' | 'hi-IN' | 'ta-IN';
   quality: 'low' | 'medium' | 'high';
   estimatedSizeMb: number;
   piperSupported: boolean;
+  /** Optional stabilized VITS inference overrides for cleaner cadence & natural emphasis. */
+  noiseScaleOverride?: number;
+  noiseWOverride?: number;
+  lengthScaleOverride?: number;
+  /** Distinct Gemini Cloud TTS persona name when optional Gemini Cloud TTS key is enabled. */
+  geminiVoiceName?: string;
+  sampleSentence: string;
   notes: string;
 }
 
+const HF_PIPER_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main';
+const ONNX_WASM_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.18.0/';
+const PIPER_WASM_BASE = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize';
+
 export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
+  // --- ENGLISH (FEMALE & MALE: US, UK, INDIAN) ---
   {
     id: 'en_US-hfc_female-medium',
-    label: 'HFC Female (US English)',
+    modelKey: 'en_US-hfc_female-medium',
+    onnxPath: 'en/en_US/hfc_female/medium/en_US-hfc_female-medium.onnx',
+    speakerId: 0,
+    label: 'HFC Female · US English (Female)',
+    gender: 'female',
+    langGroup: 'en',
     language: 'English (US)',
     languageCode: 'en-US',
     quality: 'medium',
-    estimatedSizeMb: 63,
+    estimatedSizeMb: 60,
     piperSupported: true,
-    notes: 'Clear, natural educator voice stored locally in OPFS.',
+    sampleSentence: 'Welcome to ChalkCut Studio. Today we break down this topic clearly.',
+    notes: 'Warm, articulate female educator voice cached locally in OPFS.',
   },
   {
     id: 'en_US-lessac-medium',
-    label: 'Lessac (US English)',
+    modelKey: 'en_US-lessac-medium',
+    onnxPath: 'en/en_US/lessac/medium/en_US-lessac-medium.onnx',
+    speakerId: 0,
+    label: 'Lessac · US Studio (Female)',
+    gender: 'female',
+    langGroup: 'en',
     language: 'English (US)',
     languageCode: 'en-US',
     quality: 'medium',
-    estimatedSizeMb: 63,
+    estimatedSizeMb: 60,
     piperSupported: true,
-    notes: 'Balanced studio narration tone for explainers.',
+    sampleSentence: 'Welcome! Notice how each concept builds naturally onto the next.',
+    notes: 'Balanced studio narration tone ideal for explainers and tutorials.',
   },
   {
-    id: 'en_US-ryan-low',
-    label: 'Ryan Compact (US English)',
+    id: 'en_US-amy-medium',
+    modelKey: 'en_US-amy-medium',
+    onnxPath: 'en/en_US/amy/medium/en_US-amy-medium.onnx',
+    speakerId: 0,
+    label: 'Amy · US Friendly (Female)',
+    gender: 'female',
+    langGroup: 'en',
     language: 'English (US)',
     languageCode: 'en-US',
-    quality: 'low',
-    estimatedSizeMb: 28,
+    quality: 'medium',
+    estimatedSizeMb: 60,
     piperSupported: true,
-    notes: 'Fastest download & lightweight inference for mobile.',
+    sampleSentence: 'Let us walk through this visual example together step by step.',
+    notes: 'Bright, approachable female classroom tone.',
   },
   {
     id: 'en_GB-alba-medium',
-    label: 'Alba (UK English)',
+    modelKey: 'en_GB-alba-medium',
+    onnxPath: 'en/en_GB/alba/medium/en_GB-alba-medium.onnx',
+    speakerId: 0,
+    label: 'Alba · UK English (Female)',
+    gender: 'female',
+    langGroup: 'en',
     language: 'English (UK)',
     languageCode: 'en-GB',
     quality: 'medium',
-    estimatedSizeMb: 63,
+    estimatedSizeMb: 60,
     piperSupported: true,
-    notes: 'Crisp British English articulation for classroom lessons.',
+    sampleSentence: 'Hello learners! Here is a clear visual overview of key principles.',
+    notes: 'Crisp British English articulation for academic lessons.',
+  },
+  {
+    id: 'en_US-hfc_male-medium',
+    modelKey: 'en_US-hfc_male-medium',
+    onnxPath: 'en/en_US/hfc_male/medium/en_US-hfc_male-medium.onnx',
+    speakerId: 0,
+    label: 'HFC Male · US English (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (US)',
+    languageCode: 'en-US',
+    quality: 'medium',
+    estimatedSizeMb: 60,
+    piperSupported: true,
+    noiseScaleOverride: 0.48,
+    noiseWOverride: 0.44,
+    geminiVoiceName: 'Orus',
+    sampleSentence: 'Welcome back to class! Focus carefully on the highlighted steps.',
+    notes: 'Clear, steady male instructor voice for long lessons.',
+  },
+  {
+    id: 'en_US-joe-medium',
+    modelKey: 'en_US-joe-medium',
+    onnxPath: 'en/en_US/joe/medium/en_US-joe-medium.onnx',
+    speakerId: 0,
+    label: 'Joe · US Deep Tone (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (US)',
+    languageCode: 'en-US',
+    quality: 'medium',
+    estimatedSizeMb: 60,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.42,
+    geminiVoiceName: 'Charon',
+    sampleSentence: 'In this section, we compare core formulas and problem shortcuts.',
+    notes: 'Deep documentary-style US male voice (~93 Hz).',
+  },
+  {
+    id: 'en_US-ryan-medium',
+    modelKey: 'en_US-ryan-medium',
+    onnxPath: 'en/en_US/ryan/medium/en_US-ryan-medium.onnx',
+    speakerId: 0,
+    label: 'Ryan · US Light Tenor (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (US)',
+    languageCode: 'en-US',
+    quality: 'medium',
+    estimatedSizeMb: 60,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Puck',
+    sampleSentence: 'Let us test our understanding with a quick practice question.',
+    notes: 'Higher-pitched conversational US male voice (~162 Hz); pick Joe or HFC Male for a deeper baritone.',
+  },
+  {
+    id: 'en_US-kusal-medium',
+    modelKey: 'en_US-kusal-medium',
+    onnxPath: 'en/en_US/kusal/medium/en_US-kusal-medium.onnx',
+    speakerId: 0,
+    label: 'Kusal · Indian English (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (IN)',
+    languageCode: 'en-IN',
+    quality: 'medium',
+    estimatedSizeMb: 60,
+    piperSupported: true,
+    noiseScaleOverride: 0.48,
+    noiseWOverride: 0.42,
+    geminiVoiceName: 'Orus',
+    sampleSentence: 'Hello students! Let us solve this reasoning and aptitude problem cleanly.',
+    notes: 'Natural Indian-English accent tailored for competitive exam coaching (~111 Hz).',
+  },
+  {
+    id: 'en_GB-alan-medium',
+    modelKey: 'en_GB-alan-medium',
+    onnxPath: 'en/en_GB/alan/medium/en_GB-alan-medium.onnx',
+    speakerId: 0,
+    label: 'Alan · UK English (Male)',
+    gender: 'male',
+    langGroup: 'en',
+    language: 'English (UK)',
+    languageCode: 'en-GB',
+    quality: 'medium',
+    estimatedSizeMb: 60,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.40,
+    geminiVoiceName: 'Fenrir',
+    sampleSentence: 'Today we examine historical milestones along this timeline.',
+    notes: 'Measured British male narrator (~100 Hz).',
+  },
+
+  // --- HINDI (24kHz INDIC STUDIO + PIPER NEURAL ONNX) ---
+  {
+    id: 'hi_IN-indic_tiny-male',
+    modelKey: 'sulabhkatiyar_indic_tiny_tts_hindi',
+    onnxPath: 'indic-tiny-tts-hindi/hi_M',
+    backend: 'indic-tiny',
+    indicRepo: 'sulabhkatiyar/indic-tiny-tts-hindi',
+    indicVoiceKey: 'male',
+    speakerId: 3,
+    label: 'Aarav · हिन्दी Studio HD 24kHz (Male)',
+    gender: 'male',
+    langGroup: 'hi',
+    language: 'Hindi (हिन्दी)',
+    languageCode: 'hi-IN',
+    quality: 'high',
+    estimatedSizeMb: 37,
+    piperSupported: true,
+    geminiVoiceName: 'Orus',
+    sampleSentence: 'नमस्ते विद्यार्थियों, आज हम कंप्यूटर और तर्कशक्ति के मुख्य सिद्धांत विस्तार से समझेंगे।',
+    notes: '24kHz Indic-Tiny Matcha+Vocos neural Hindi male (1.6% CER, shares one 54 MB Vocos vocoder across Hindi & Tamil).',
   },
   {
     id: 'hi_IN-pratham-medium',
-    label: 'Hindi Voice Slot (ONNX Ready)',
+    modelKey: 'hi_IN-pratham-medium',
+    onnxPath: 'hi/hi_IN/pratham/medium/hi_IN-pratham-medium.onnx',
+    speakerId: 0,
+    label: 'Pratham · हिन्दी Deep (Male)',
+    gender: 'male',
+    langGroup: 'hi',
     language: 'Hindi (हिन्दी)',
     languageCode: 'hi-IN',
     quality: 'medium',
-    estimatedSizeMb: 65,
-    piperSupported: false,
-    notes: 'Architecture ready for custom Piper Hindi ONNX model hosting; supports browser SpeechSynthesis quick preview.',
+    estimatedSizeMb: 61,
+    piperSupported: true,
+    noiseScaleOverride: 0.48,
+    noiseWOverride: 0.42,
+    lengthScaleOverride: 1.04,
+    geminiVoiceName: 'Charon',
+    sampleSentence: 'नमस्ते विद्यार्थियों, आज के पाठ में आपका स्वागत है।',
+    notes: 'Clear native Hindi baritone (~103 Hz) tuned with stabilized cadence & classroom EQ.',
   },
   {
-    id: 'ta_IN-vits-medium',
-    label: 'Tamil Voice Slot (ONNX Ready)',
+    id: 'hi_IN-rohan-medium',
+    modelKey: 'hi_IN-rohan-medium',
+    onnxPath: 'hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx',
+    speakerId: 0,
+    label: 'Rohan · हिन्दी Balanced (Male)',
+    gender: 'male',
+    langGroup: 'hi',
+    language: 'Hindi (हिन्दी)',
+    languageCode: 'hi-IN',
+    quality: 'medium',
+    estimatedSizeMb: 60,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.28,
+    lengthScaleOverride: 1.03,
+    geminiVoiceName: 'Puck',
+    sampleSentence: 'आइए इस महत्वपूर्ण विषय को आसान चरणों में समझते हैं।',
+    notes: 'Natural Hindi male voice with PSOLA pitch-ceiling guard preventing high-pitch spikes.',
+  },
+  {
+    id: 'hi_IN-indic_tiny-female',
+    modelKey: 'sulabhkatiyar_indic_tiny_tts_hindi',
+    onnxPath: 'indic-tiny-tts-hindi/hi_F',
+    backend: 'indic-tiny',
+    indicRepo: 'sulabhkatiyar/indic-tiny-tts-hindi',
+    indicVoiceKey: 'female',
+    speakerId: 2,
+    label: 'Ananya · हिन्दी Studio HD 24kHz (Female)',
+    gender: 'female',
+    langGroup: 'hi',
+    language: 'Hindi (हिन्दी)',
+    languageCode: 'hi-IN',
+    quality: 'high',
+    estimatedSizeMb: 37,
+    piperSupported: true,
+    geminiVoiceName: 'Aoede',
+    sampleSentence: 'नमस्ते, इस महत्वपूर्ण अध्याय के हर चरण को स्पष्ट रूप से देखें।',
+    notes: '24kHz Indic-Tiny Matcha+Vocos neural Hindi female speaker.',
+  },
+  {
+    id: 'hi_IN-priyamvada-medium',
+    modelKey: 'hi_IN-priyamvada-medium',
+    onnxPath: 'hi/hi_IN/priyamvada/medium/hi_IN-priyamvada-medium.onnx',
+    speakerId: 0,
+    label: 'Priyamvada · हिन्दी (Female)',
+    gender: 'female',
+    langGroup: 'hi',
+    language: 'Hindi (हिन्दी)',
+    languageCode: 'hi-IN',
+    quality: 'medium',
+    estimatedSizeMb: 61,
+    piperSupported: true,
+    noiseScaleOverride: 0.48,
+    noiseWOverride: 0.42,
+    geminiVoiceName: 'Kore',
+    sampleSentence: 'नमस्ते, इस अध्याय के मुख्य बिंदुओं को ध्यान से देखें।',
+    notes: 'Clear native Hindi female neural ONNX model stored in OPFS.',
+  },
+
+  // --- TAMIL (24kHz INDIC STUDIO + NATIVE VALLUVAR + MULTI-SPEAKER ONNX) ---
+  {
+    id: 'ta_IN-google-medium#s0',
+    modelKey: 'ta_IN-google-medium',
+    onnxPath: 'ta/ta_IN/google/medium/ta_IN-google-medium.onnx',
+    speakerId: 0,
+    label: 'Kavitha · தமிழ் (Female)',
+    gender: 'female',
+    langGroup: 'ta',
     language: 'Tamil (தமிழ்)',
     languageCode: 'ta-IN',
     quality: 'medium',
-    estimatedSizeMb: 65,
-    piperSupported: false,
-    notes: 'Architecture ready for custom Piper Tamil ONNX model hosting; supports browser SpeechSynthesis quick preview.',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.42,
+    noiseWOverride: 0.30,
+    geminiVoiceName: 'Kore',
+    sampleSentence: 'வணக்கம் மாணவர்களே, இன்றைய பாடத்தை எளிமையாகக் கற்றுக்கொள்வோம்.',
+    notes: 'Native Tamil female neural voice with classroom clarity mastering.',
+  },
+  {
+    id: 'ta_IN-indic_tiny-female',
+    modelKey: 'sulabhkatiyar_indic_tiny_tts_tamil',
+    onnxPath: 'indic-tiny-tts-tamil/ta_F',
+    backend: 'indic-tiny',
+    indicRepo: 'sulabhkatiyar/indic-tiny-tts-tamil',
+    indicVoiceKey: 'female',
+    speakerId: 14,
+    label: 'Nila · தமிழ் Studio HD 24kHz (Female)',
+    gender: 'female',
+    langGroup: 'ta',
+    language: 'Tamil (தமிழ்)',
+    languageCode: 'ta-IN',
+    quality: 'high',
+    estimatedSizeMb: 37,
+    piperSupported: true,
+    geminiVoiceName: 'Aoede',
+    sampleSentence: 'வணக்கம் மாணவர்களே, இன்றைய பாடத்தின் முக்கிய கருத்துக்களைப் பார்ப்போம்.',
+    notes: '24kHz Indic-Tiny Matcha+Vocos neural Tamil female (2.0% CER clarity).',
+  },
+  {
+    id: 'ta_IN-google-medium#s5',
+    modelKey: 'ta_IN-google-medium',
+    onnxPath: 'ta/ta_IN/google/medium/ta_IN-google-medium.onnx',
+    speakerId: 5,
+    label: 'Meera · தமிழ் (Female 2)',
+    gender: 'female',
+    langGroup: 'ta',
+    language: 'Tamil (தமிழ்)',
+    languageCode: 'ta-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.42,
+    noiseWOverride: 0.30,
+    geminiVoiceName: 'Aoede',
+    sampleSentence: 'இந்தப் பகுதியில் உள்ள முக்கிய குறிப்புகளைப் பார்ப்போம்.',
+    notes: 'Warm Tamil female alternate neural speaker.',
+  },
+  {
+    id: 'ta_IN-indic_tiny-male',
+    modelKey: 'sulabhkatiyar_indic_tiny_tts_tamil',
+    onnxPath: 'indic-tiny-tts-tamil/ta_M',
+    backend: 'indic-tiny',
+    indicRepo: 'sulabhkatiyar/indic-tiny-tts-tamil',
+    indicVoiceKey: 'male',
+    speakerId: 15,
+    label: 'Surya · தமிழ் Studio HD 24kHz (Male)',
+    gender: 'male',
+    langGroup: 'ta',
+    language: 'Tamil (தமிழ்)',
+    languageCode: 'ta-IN',
+    quality: 'high',
+    estimatedSizeMb: 37,
+    piperSupported: true,
+    geminiVoiceName: 'Charon',
+    sampleSentence: 'வணக்கம் மாணவர்களே, இன்று நாம் கணினி மற்றும் முக்கிய பாடங்களைத் தெளிவாகக் கற்றுக்கொள்வோம்.',
+    notes: 'Recommended native Tamil Male 24kHz Matcha+Vocos voice (2.0% CER, natural inflection & clean timbre).',
+  },
+  {
+    id: 'ta_IN-ValluvarNeural-medium',
+    modelKey: 'ta_IN-ValluvarNeural-medium',
+    onnxPath: 'ta/ta_IN/valluvar/medium/ta_IN-ValluvarNeural-medium.onnx',
+    onnxUrl: 'https://huggingface.co/Jeyaram-K/piper-tamil-voices/resolve/main/ta_IN-ValluvarNeural-medium/ta_IN-ValluvarNeural-medium.onnx',
+    configUrl: 'https://huggingface.co/Jeyaram-K/piper-tamil-voices/resolve/main/ta_IN-ValluvarNeural-medium/ta_IN-ValluvarNeural-medium.onnx.json',
+    speakerId: 0,
+    label: 'Valluvar Neural · தமிழ் (Male)',
+    gender: 'male',
+    langGroup: 'ta',
+    language: 'Tamil (தமிழ்)',
+    languageCode: 'ta-IN',
+    quality: 'medium',
+    estimatedSizeMb: 61,
+    piperSupported: true,
+    noiseScaleOverride: 0.46,
+    noiseWOverride: 0.36,
+    lengthScaleOverride: 1.03,
+    geminiVoiceName: 'Orus',
+    sampleSentence: 'வணக்கம், இந்தப் பாடத்தின் முக்கிய கருத்துக்களை கவனமாகப் புரிந்துகொள்வோம்.',
+    notes: 'Dedicated Tamil Male Piper ONNX model trained on Valluvar Neural speech + vocal mastering.',
+  },
+  {
+    id: 'ta_IN-google-medium#s39',
+    modelKey: 'ta_IN-google-medium',
+    onnxPath: 'ta/ta_IN/google/medium/ta_IN-google-medium.onnx',
+    speakerId: 39,
+    label: 'Arjun · தமிழ் Deep (Male)',
+    gender: 'male',
+    langGroup: 'ta',
+    language: 'Tamil (தமிழ்)',
+    languageCode: 'ta-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.40,
+    noiseWOverride: 0.28,
+    lengthScaleOverride: 1.05,
+    geminiVoiceName: 'Fenrir',
+    sampleSentence: 'வணக்கம், இந்த முக்கியமான தலைப்பை தெளிவாகப் புரிந்துகொள்வோம்.',
+    notes: 'Deep Tamil male (~105 Hz) enhanced with masculine formant sculpting & presence EQ.',
+  },
+  {
+    id: 'ta_IN-google-medium#s37',
+    modelKey: 'ta_IN-google-medium',
+    onnxPath: 'ta/ta_IN/google/medium/ta_IN-google-medium.onnx',
+    speakerId: 37,
+    label: 'Karthik · தமிழ் (Male 2)',
+    gender: 'male',
+    langGroup: 'ta',
+    language: 'Tamil (தமிழ்)',
+    languageCode: 'ta-IN',
+    quality: 'medium',
+    estimatedSizeMb: 73,
+    piperSupported: true,
+    noiseScaleOverride: 0.40,
+    noiseWOverride: 0.28,
+    lengthScaleOverride: 1.05,
+    geminiVoiceName: 'Puck',
+    sampleSentence: 'அடுத்த உதாரணத்தையும் பயிற்சி கேள்வியையும் கவனியுங்கள்.',
+    notes: 'Measured Tamil male alternate (~119 Hz) with presence EQ & loudness mastering.',
   },
 ];
+
+const LEGACY_VOICE_ALIASES: Record<string, string> = {
+  'en_US-ryan-low': 'en_US-ryan-medium',
+  'ta_IN-vits-medium': 'ta_IN-google-medium#s0',
+  'ta_IN-google-medium#s23': 'ta_IN-google-medium#s39',
+  'ta_IN-google-medium#s27': 'ta_IN-google-medium#s37',
+};
+
+export function resolveVoiceModel(voiceId: string): CuratedVoiceModel {
+  const mappedId = LEGACY_VOICE_ALIASES[voiceId] ?? voiceId;
+  return (
+    CURATED_VOICE_MODELS.find((v) => v.id === mappedId) ??
+    CURATED_VOICE_MODELS.find((v) => v.modelKey === mappedId) ??
+    CURATED_VOICE_MODELS[0]
+  );
+}
+
+export function getVoicesForLanguage(lang?: VoiceLangGroup): CuratedVoiceModel[] {
+  if (!lang) return CURATED_VOICE_MODELS;
+  return CURATED_VOICE_MODELS.filter((v) => v.langGroup === lang);
+}
 
 export interface TtsProgressEvent {
   phase: 'downloading' | 'synthesizing' | 'done';
@@ -87,33 +486,401 @@ export interface TtsProgressEvent {
   message: string;
 }
 
+interface PiperModelConfig {
+  audio: { sample_rate: number };
+  espeak: { voice: string };
+  inference: { noise_scale: number; length_scale: number; noise_w: number };
+  speaker_id_map?: Record<string, number>;
+}
+
+type PiperPhonemizeFactory = (opts: {
+  print: (data: string) => void;
+  printErr: (msg: string) => void;
+  locateFile: (url: string) => string;
+}) => Promise<{ callMain: (args: string[]) => void }>;
+
+// Cache loaded ONNX sessions per modelKey (never overwrite different voices with a singleton!)
+const sessionCache = new Map<string, { session: ort.InferenceSession; config: PiperModelConfig }>();
+const previewAudioCache = new Map<string, string>();
+let activePreviewAudio: HTMLAudioElement | null = null;
+let phonemizerPromise: Promise<PiperPhonemizeFactory> | null = null;
+
+async function ensureModelCached(
+  spec: CuratedVoiceModel,
+  onProgress?: (event: TtsProgressEvent) => void,
+): Promise<{ modelBlob: Blob; configBlob: Blob }> {
+  const onnxFile = `${spec.modelKey}.onnx`;
+  const jsonFile = `${spec.modelKey}.onnx.json`;
+  const modelUrl = spec.onnxUrl ?? `${HF_PIPER_BASE}/${spec.onnxPath}`;
+  const configUrl = spec.configUrl ?? `${modelUrl}.json`;
+
+  let configBlob = await readOpfsBlob(jsonFile);
+  if (!configBlob) {
+    configBlob = await fetchBlobWithProgress(configUrl);
+    await writeOpfsBlob(jsonFile, configBlob);
+  }
+
+  let modelBlob = await readOpfsBlob(onnxFile);
+  if (!modelBlob) {
+    onProgress?.({
+      phase: 'downloading',
+      percent: 5,
+      message: `Downloading ${spec.label} (~${spec.estimatedSizeMb} MB)...`,
+    });
+    modelBlob = await fetchBlobWithProgress(modelUrl, (loaded, total) => {
+      const pct = total > 0 ? Math.min(95, Math.round((loaded / total) * 100)) : 35;
+      onProgress?.({
+        phase: 'downloading',
+        percent: pct,
+        message: `Downloading ${spec.label} (${pct}%)...`,
+      });
+    });
+    await writeOpfsBlob(onnxFile, modelBlob);
+  }
+
+  return { modelBlob, configBlob };
+}
+
+async function loadPhonemizerFactory(): Promise<PiperPhonemizeFactory> {
+  const win = window as unknown as { createPiperPhonemize?: PiperPhonemizeFactory };
+  if (typeof win.createPiperPhonemize === 'function') {
+    return win.createPiperPhonemize;
+  }
+  if (!phonemizerPromise) {
+    phonemizerPromise = new Promise<PiperPhonemizeFactory>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = `${PIPER_WASM_BASE}.js`;
+      script.async = true;
+      script.onload = () => {
+        if (typeof win.createPiperPhonemize === 'function') {
+          resolve(win.createPiperPhonemize);
+        } else {
+          phonemizerPromise = null;
+          reject(new Error('Piper phonemizer script loaded without factory export.'));
+        }
+      };
+      script.onerror = () => {
+        phonemizerPromise = null;
+        reject(new Error('Failed to fetch Piper WASM phonemizer.'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return phonemizerPromise;
+}
+
+function splitSpeechChunks(text: string, maxLength = 380): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxLength) return [trimmed];
+  const sentences = trimmed.match(/[^.!?।\n]+[.!?।]*\s*/g) ?? [trimmed];
+  const chunks: string[] = [];
+  let current = '';
+  for (const s of sentences) {
+    if ((current + s).length > maxLength && current.trim()) {
+      chunks.push(current.trim());
+      current = '';
+    }
+    if (s.length > maxLength) {
+      let piece = '';
+      for (const word of s.split(/\s+/)) {
+        if (`${piece} ${word}`.trim().length > maxLength && piece.trim()) {
+          chunks.push(piece.trim());
+          piece = word;
+        } else {
+          piece = piece ? `${piece} ${word}` : word;
+        }
+      }
+      current = piece;
+    } else {
+      current += s;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks;
+}
+
+async function getOrCreateInferenceSession(
+  spec: CuratedVoiceModel,
+  onProgress?: (event: TtsProgressEvent) => void,
+): Promise<{ session: ort.InferenceSession; config: PiperModelConfig }> {
+  const cached = sessionCache.get(spec.modelKey);
+  if (cached) return cached;
+
+  if (ort.env?.wasm) {
+    ort.env.wasm.wasmPaths = ONNX_WASM_BASE;
+    // Avoid COOP/COEP thread warnings when page is not cross-origin isolated
+    const canThread = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated;
+    ort.env.wasm.numThreads = canThread ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+  }
+
+  const { modelBlob, configBlob } = await ensureModelCached(spec, onProgress);
+  const config = JSON.parse(await configBlob.text()) as PiperModelConfig;
+
+  onProgress?.({
+    phase: 'synthesizing',
+    percent: 45,
+    message: `Initializing ${spec.label} runtime...`,
+  });
+  const session = await ort.InferenceSession.create(await modelBlob.arrayBuffer(), {
+    executionProviders: ['wasm'],
+  });
+  const entry = { session, config };
+  sessionCache.set(spec.modelKey, entry);
+  return entry;
+}
+
+async function phonemizeChunk(
+  factory: PiperPhonemizeFactory,
+  espeakVoice: string,
+  text: string,
+): Promise<number[]> {
+  return new Promise<number[]>((resolve, reject) => {
+    void factory({
+      print: (data) => {
+        try {
+          const parsed = JSON.parse(data) as { phoneme_ids?: number[] };
+          resolve(parsed.phoneme_ids ?? []);
+        } catch (err) {
+          reject(err);
+        }
+      },
+      printErr: (msg) => {
+        // Ignore harmless info banners if any; reject only real phonemizer failures
+        if (/error|failed|cannot/i.test(msg)) {
+          reject(new Error(msg));
+        }
+      },
+      locateFile: (url) => {
+        if (url.endsWith('.wasm')) return `${PIPER_WASM_BASE}.wasm`;
+        if (url.endsWith('.data')) return `${PIPER_WASM_BASE}.data`;
+        return url;
+      },
+    })
+      .then((mod) => {
+        mod.callMain([
+          '-l',
+          espeakVoice,
+          '--input',
+          JSON.stringify([{ text: text.trim() }]),
+          '--espeak_data',
+          '/espeak-ng-data',
+        ]);
+      })
+      .catch(reject);
+  });
+}
+
+function appendEmphasisAndPause(
+  beatPcm: Float32Array,
+  emphasisGainDb: number,
+  pauseMs: number,
+  sampleRate: number,
+): Float32Array {
+  const gain = Math.pow(10, emphasisGainDb / 20);
+  const pauseSamples = Math.max(0, Math.round((pauseMs / 1000) * sampleRate));
+  const out = new Float32Array(beatPcm.length + pauseSamples);
+  const fadeSamples = Math.min(Math.round(sampleRate * 0.006), Math.floor(beatPcm.length / 4));
+  for (let i = 0; i < beatPcm.length; i++) {
+    let env = gain;
+    if (i < fadeSamples) env *= i / Math.max(1, fadeSamples);
+    else if (i > beatPcm.length - fadeSamples) env *= (beatPcm.length - i) / Math.max(1, fadeSamples);
+    out[i] = beatPcm[i] * env;
+  }
+  return out;
+}
+
+function concatPcmChunks(pcms: Float32Array[]): Float32Array {
+  const totalSamples = pcms.reduce((sum, p) => sum + p.length, 0);
+  const merged = new Float32Array(totalSamples);
+  let cursor = 0;
+  for (const p of pcms) {
+    merged.set(p, cursor);
+    cursor += p.length;
+  }
+  return merged;
+}
+
+async function synthesizeWithIndicTinyOnnx(
+  text: string,
+  spec: CuratedVoiceModel,
+  speed: number,
+  onProgress?: (event: TtsProgressEvent) => void,
+): Promise<Blob> {
+  const repo = spec.indicRepo || 'sulabhkatiyar/indic-tiny-tts-tamil';
+  const voiceKey = spec.indicVoiceKey ?? (spec.gender === 'male' ? 'male' : 'female');
+  const beats = buildProsodicBeats(text, spec.langGroup);
+  const chunks = beats.length > 0 ? beats : [{ text: text.trim(), role: 'normal' as const, speedMultiplier: 1, emphasisGainDb: 0, pauseAfterMs: 180 }];
+
+  const pcms: Float32Array[] = [];
+  let sampleRate = 24000;
+
+  for (let i = 0; i < chunks.length; i++) {
+    const beat = chunks[i];
+    onProgress?.({
+      phase: 'synthesizing',
+      percent: Math.round(45 + ((i + 0.5) / chunks.length) * 50),
+      message: `Synthesizing ${spec.label} (${i + 1}/${chunks.length})...`,
+    });
+    const res = await synthesizeIndicTinyChunk({
+      repo,
+      voiceKey,
+      label: spec.label,
+      text: beat.text,
+      speed: speed * beat.speedMultiplier,
+      onProgress: (phase, pct, msg) => onProgress?.({ phase, percent: pct, message: msg }),
+    });
+    sampleRate = res.sampleRate;
+    if (res.samples.length === 0) continue;
+    pcms.push(appendEmphasisAndPause(res.samples, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate));
+  }
+
+  const merged = concatPcmChunks(pcms);
+  const mastered = masterNarrationPcm(
+    merged,
+    sampleRate,
+    getMasteringProfileForVoice({ voiceId: spec.id, gender: spec.gender, langGroup: spec.langGroup }),
+  );
+  return encodeFloat32ToWavBlob(mastered, sampleRate);
+}
+
+async function synthesizeWithPiperOnnx(
+  text: string,
+  spec: CuratedVoiceModel,
+  speed = 1,
+  onProgress?: (event: TtsProgressEvent) => void,
+): Promise<Blob> {
+  if (spec.backend === 'indic-tiny') {
+    return synthesizeWithIndicTinyOnnx(text, spec, speed, onProgress);
+  }
+
+  const { session, config } = await getOrCreateInferenceSession(spec, onProgress);
+  const factory = await loadPhonemizerFactory();
+  const rawBeats = buildProsodicBeats(text, spec.langGroup);
+  const beats =
+    rawBeats.length > 0
+      ? rawBeats
+      : [{ text: splitSpeechChunks(text).join(' ') || text.trim(), role: 'normal' as const, speedMultiplier: 1, emphasisGainDb: 0, pauseAfterMs: 180 }];
+
+  const sampleRate = config.audio.sample_rate || 22050;
+  const pcms: Float32Array[] = [];
+  const safeSpeed = Math.max(0.75, Math.min(1.4, speed));
+
+  const speakerCount = Object.keys(config.speaker_id_map ?? {}).length;
+  const safeSpeakerId = speakerCount > 0 ? Math.min(speakerCount - 1, Math.max(0, spec.speakerId)) : 0;
+
+  const noiseScale = spec.noiseScaleOverride ?? Math.min(config.inference.noise_scale, 0.52);
+  const baseLengthScale = spec.lengthScaleOverride ?? config.inference.length_scale ?? 1.0;
+  const noiseW = spec.noiseWOverride ?? Math.min(config.inference.noise_w, 0.45);
+
+  for (let i = 0; i < beats.length; i++) {
+    const beat = beats[i];
+    onProgress?.({
+      phase: 'synthesizing',
+      percent: Math.round(50 + ((i + 0.5) / beats.length) * 45),
+      message: `Synthesizing ${spec.label} (${i + 1}/${beats.length})...`,
+    });
+    const phonemeIds = await phonemizeChunk(factory, config.espeak.voice, beat.text);
+    if (phonemeIds.length === 0) continue;
+
+    // Native VITS duration control inside ONNX (zero phase-vocoder metallic artifacts!)
+    const beatLengthScale = baseLengthScale / (safeSpeed * beat.speedMultiplier);
+
+    const feeds: Record<string, ort.Tensor> = {
+      input: new ort.Tensor(
+        'int64',
+        BigInt64Array.from(phonemeIds.map((id) => BigInt(id))),
+        [1, phonemeIds.length],
+      ),
+      input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
+      scales: new ort.Tensor(
+        'float32',
+        new Float32Array([noiseScale, beatLengthScale, noiseW]),
+        [3],
+      ),
+    };
+
+    if (speakerCount > 0) {
+      feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(safeSpeakerId)]), [1]);
+    }
+
+    const result = await session.run(feeds);
+    const out = result.output;
+    const rawData = new Float32Array(out.data as Float32Array);
+    pcms.push(appendEmphasisAndPause(rawData, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate));
+  }
+
+  const merged = concatPcmChunks(pcms);
+  const mastered = masterNarrationPcm(
+    merged,
+    sampleRate,
+    getMasteringProfileForVoice({ voiceId: spec.id, gender: spec.gender, langGroup: spec.langGroup }),
+  );
+  return encodeFloat32ToWavBlob(mastered, sampleRate);
+}
+
+/**
+ * Lists installed voice model IDs cached in browser OPFS.
+ */
 export async function listInstalledVoiceIds(): Promise<string[]> {
   try {
-    const ids = await piper.stored();
-    return Array.isArray(ids) ? ids.map(String) : [];
+    const dir = await getPiperOpfsDir(false);
+    if (!dir) return [];
+    const cachedKeys = new Set<string>();
+    const entries = (dir as unknown as { keys(): AsyncIterableIterator<string> }).keys();
+    for await (const name of entries) {
+      if (name.endsWith('.onnx')) {
+        cachedKeys.add(name.slice(0, -'.onnx'.length));
+      }
+    }
+    const results: string[] = [];
+    for (const v of CURATED_VOICE_MODELS) {
+      if (v.backend === 'indic-tiny') {
+        if (await isIndicTinyModelCached(v.indicRepo || '')) {
+          results.push(v.id);
+        }
+      } else if (cachedKeys.has(v.modelKey)) {
+        results.push(v.id);
+      }
+    }
+    return results;
   } catch {
     return [];
   }
 }
 
 export async function downloadVoiceModel(
-  voiceId: VoiceId,
+  voiceId: string,
   onProgress?: (event: TtsProgressEvent) => void,
 ): Promise<void> {
-  onProgress?.({ phase: 'downloading', percent: 5, message: `Downloading ${voiceId} model to browser storage...` });
-  await piper.download(voiceId, (prog: Progress) => {
-    const pct = prog.total > 0 ? Math.min(99, Math.round((prog.loaded / prog.total) * 100)) : 25;
-    onProgress?.({
-      phase: 'downloading',
-      percent: pct,
-      message: `Downloading voice weights (${pct}%)...`,
-    });
-  });
-  onProgress?.({ phase: 'done', percent: 100, message: 'Voice model installed in OPFS.' });
+  const spec = resolveVoiceModel(voiceId);
+  if (spec.backend === 'indic-tiny') {
+    await ensureIndicTinyCached(
+      spec.indicRepo || 'sulabhkatiyar/indic-tiny-tts-tamil',
+      spec.label,
+      (phase, percent, message) => onProgress?.({ phase, percent, message }),
+    );
+  } else {
+    await ensureModelCached(spec, onProgress);
+  }
+  onProgress?.({ phase: 'done', percent: 100, message: `${spec.label} cached locally in OPFS.` });
 }
 
-export async function removeVoiceModel(voiceId: VoiceId): Promise<void> {
-  await piper.remove(voiceId);
+export async function removeVoiceModel(voiceId: string): Promise<void> {
+  const spec = resolveVoiceModel(voiceId);
+  if (spec.backend === 'indic-tiny' && spec.indicRepo) {
+    await removeIndicTinyModel(spec.indicRepo);
+    return;
+  }
+  sessionCache.delete(spec.modelKey);
+  try {
+    const dir = await getPiperOpfsDir(false);
+    if (!dir) return;
+    await dir.removeEntry(`${spec.modelKey}.onnx`).catch(() => undefined);
+    await dir.removeEntry(`${spec.modelKey}.onnx.json`).catch(() => undefined);
+  } catch (err) {
+    console.warn('Error removing cached model:', err);
+  }
 }
 
 export async function measureWavBlobDuration(blob: Blob): Promise<number> {
@@ -135,7 +902,7 @@ export async function measureWavBlobDuration(blob: Blob): Promise<number> {
 
 export async function generatePiperNarration(
   text: string,
-  voiceId: VoiceId,
+  voiceId: string,
   onProgress?: (event: TtsProgressEvent) => void,
   options?: {
     speakingSpeed?: number;
@@ -153,21 +920,27 @@ export async function generatePiperNarration(
     throw new Error('Enter narration text before generating audio.');
   }
   const speed = options?.speakingSpeed ?? 1;
+  const spec = resolveVoiceModel(voiceId);
 
-  // Optional Cloud Documentary / Multilingual TTS (only when user explicitly provides an API key)
+  // Optional Cloud Multilingual TTS when user supplies Gemini API key
   if (options?.cloudApiKey?.trim()) {
     try {
       onProgress?.({ phase: 'synthesizing', percent: 25, message: 'Synthesizing cloud voiceover via Gemini TTS...' });
       const ai = new GoogleGenAI({ apiKey: options.cloudApiKey.trim() });
+      const persona = options.cloudVoiceName || spec.geminiVoiceName || (spec.gender === 'male' ? 'Charon' : 'Kore');
+      const toneDirection =
+        spec.gender === 'male'
+          ? 'Speak naturally in a clear, warm, confident male teacher voice with natural emphasis and crisp pacing:'
+          : 'Speak naturally in a clear, warm, articulate female teacher voice with natural emphasis and crisp pacing:';
       const resp = await ai.models.generateContent({
         model: 'gemini-2.5-flash-preview-tts',
-        contents: [{ parts: [{ text: cleanText }] }],
+        contents: [{ parts: [{ text: `${toneDirection}\n${cleanText}` }] }],
         config: {
           responseModalities: ['AUDIO'],
           speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: {
-                voiceName: options.cloudVoiceName || 'Kore',
+                voiceName: persona,
               },
             },
           },
@@ -184,7 +957,12 @@ export async function generatePiperNarration(
         for (let i = 0; i < sampleCount; i++) {
           samples[i] = view.getInt16(i * 2, true) / 32768;
         }
-        const baseWav = encodeFloat32ToWavBlob(samples, 24000);
+        const masteredCloud = masterNarrationPcm(
+          samples,
+          24000,
+          getMasteringProfileForVoice({ voiceId: spec.id, gender: spec.gender, langGroup: spec.langGroup }),
+        );
+        const baseWav = encodeFloat32ToWavBlob(masteredCloud, 24000);
         const stretched = await changeWavSpeakingSpeed(baseWav, speed);
         const duration = await measureWavBlobDuration(stretched.blob);
         onProgress?.({ phase: 'done', percent: 100, message: 'Cloud narration audio ready.' });
@@ -196,59 +974,134 @@ export async function generatePiperNarration(
       }
     } catch (cloudErr) {
       const reason = cloudErr instanceof Error ? cloudErr.message : 'Cloud TTS failed';
-      // Fall through to local Piper TTS gracefully with a clear notice
-      onProgress?.({ phase: 'synthesizing', percent: 10, message: `Cloud TTS unavailable (${reason}), falling back to local Piper...` });
+      onProgress?.({
+        phase: 'synthesizing',
+        percent: 10,
+        message: `Cloud TTS unavailable (${reason}), using local neural voice...`,
+      });
     }
   }
 
-  const voiceSpec = CURATED_VOICE_MODELS.find((v) => v.id === voiceId);
-  if (voiceSpec && !voiceSpec.piperSupported) {
-    const fallback = synthesizeOfflineCadenceNarration(cleanText);
-    const stretched = await changeWavSpeakingSpeed(fallback.blob, speed);
-    return {
-      blob: stretched.blob,
-      duration: stretched.duration,
-      engine: 'synthesized-fallback',
-      warning: `${voiceSpec.language} ONNX voice weights are not bundled on the default Hugging Face mirror yet. Generated a timed audio track placeholder so you can sync scenes, enter an optional Gemini API key for cloud HI/TA voices, or upload a recorded .wav/.mp3 narration.`,
-    };
-  }
-
   try {
-    onProgress?.({ phase: 'synthesizing', percent: 15, message: 'Loading Piper ONNX Runtime Web...' });
-    const rawWavBlob = await piper.predict(
-      {
-        text: cleanText,
-        voiceId,
-      },
-      (prog: Progress) => {
-        const pct = prog.total > 0 ? Math.min(95, Math.round((prog.loaded / prog.total) * 100)) : 50;
-        onProgress?.({
-          phase: prog.url.includes('inference') ? 'synthesizing' : 'downloading',
-          percent: pct,
-          message: prog.url.includes('inference')
-            ? `Synthesizing neural speech locally (${pct}%)...`
-            : `Fetching voice model (${pct}%)...`,
-        });
-      },
-    );
-    const stretched = await changeWavSpeakingSpeed(rawWavBlob, speed);
-    const duration = await measureWavBlobDuration(stretched.blob);
-    onProgress?.({ phase: 'done', percent: 100, message: 'Narration audio ready.' });
+    const masteredWavBlob = await synthesizeWithPiperOnnx(cleanText, spec, speed, onProgress);
+    const decoded = decodePcmWavBuffer(await masteredWavBlob.arrayBuffer());
+    const duration = decoded
+      ? decoded.samples.length / decoded.sampleRate
+      : await measureWavBlobDuration(masteredWavBlob);
+    onProgress?.({ phase: 'done', percent: 100, message: `${spec.label} studio audio ready.` });
     return {
-      blob: stretched.blob,
+      blob: masteredWavBlob,
       duration,
       engine: 'piper-onnx',
     };
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'Unable to fetch Piper ONNX/WASM runtime';
+    const reason = err instanceof Error ? err.message : 'Unable to load Piper ONNX runtime';
     const fallback = synthesizeOfflineCadenceNarration(cleanText);
     const stretched = await changeWavSpeakingSpeed(fallback.blob, speed);
     return {
       blob: stretched.blob,
       duration: stretched.duration,
       engine: 'synthesized-fallback',
-      warning: `Piper ONNX model could not load in this environment (${reason}). Generated a local timed WAV track so you can still test timeline sync & export. Install a Piper voice when online or upload your own voice recording.`,
+      warning: `Piper ONNX model could not load (${reason}). Generated a timed WAV placeholder so timeline sync & export remain working.`,
     };
+  }
+}
+
+export interface SystemVoiceCandidate {
+  name: string;
+  lang: string;
+}
+
+const MALE_OS_VOICE_REGEX =
+  /\b(?:david|mark|daniel|george|ryan|prabhat|madhur|rishi|valluvar|ravi|hemant|andrew|brian|guy|christopher|eric|steffan|liam|davis|tony|jason|alex|fred|oliver|arthur|thomas|sean|male|man)\b/i;
+
+const FEMALE_OS_VOICE_REGEX =
+  /(?:\b(?:zira|samantha|hazel|susan|heera|kalpana|swara|neerja|pallavi|kavitha|kanya|veena|lekha|aria|jenny|michelle|libby|sonia|natasha|ava|emma|clara|kate|serena|victoria|karen|moira|tessa|fiona|female|woman)\b|google us english|google hindi|google tamil|google \u0939\u093f\u0928\u094d\u0926\u0940|google \u0ba4\u0bae\u0bbf\u0bb4\u0bcd)/i;
+
+export async function getSystemVoicesAsync(timeoutMs = 700): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return [];
+  }
+  const initial = window.speechSynthesis.getVoices();
+  if (initial.length > 0) return initial;
+
+  return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
+      resolve(window.speechSynthesis.getVoices());
+    };
+    const onVoicesChanged = () => finish();
+    window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
+    setTimeout(finish, timeoutMs);
+  });
+}
+
+/**
+ * Matches a browser OS voice by language AND requested gender.
+ * Never returns a known-female voice (like Chrome's default `Google US English`
+ * or `Google हिन्दी`) when `gender === 'male'`, because cloud OS voices ignore
+ * `pitch` and would emit a female voice for a male selection.
+ */
+export function pickSystemSpeechVoice<T extends SystemVoiceCandidate>(
+  langCode: string,
+  gender: VoiceGender,
+  explicitVoices?: T[],
+): { voice: T | null; pitchHint: number; matchedGender: boolean; hasLangVoice: boolean } {
+  const voices: T[] =
+    explicitVoices ??
+    (typeof window !== 'undefined' && 'speechSynthesis' in window
+      ? (window.speechSynthesis.getVoices() as unknown as T[])
+      : []);
+  if (voices.length === 0) {
+    return { voice: null, pitchHint: 1, matchedGender: false, hasLangVoice: false };
+  }
+
+  const targetLang = langCode.toLowerCase();
+  const prefix = targetLang.split('-')[0];
+  const exactLocale = voices.filter((v) => v.lang.toLowerCase() === targetLang);
+  const langMatches = voices.filter(
+    (v) => v.lang.toLowerCase() === targetLang || v.lang.toLowerCase().startsWith(prefix),
+  );
+  if (langMatches.length === 0) {
+    return { voice: null, pitchHint: 1, matchedGender: false, hasLangVoice: false };
+  }
+
+  const targetRegex = gender === 'male' ? MALE_OS_VOICE_REGEX : FEMALE_OS_VOICE_REGEX;
+  const oppositeRegex = gender === 'male' ? FEMALE_OS_VOICE_REGEX : MALE_OS_VOICE_REGEX;
+
+  const isTargetGender = (v: T) => targetRegex.test(v.name) && !oppositeRegex.test(v.name);
+  const exactGender = exactLocale.find(isTargetGender) ?? langMatches.find(isTargetGender);
+  if (exactGender) {
+    return { voice: exactGender, pitchHint: 1, matchedGender: true, hasLangVoice: true };
+  }
+
+  // Only allow pitch-shifted fallback on voices that do not carry the opposite gender name
+  const nonOpposite =
+    exactLocale.find((v) => !oppositeRegex.test(v.name)) ??
+    langMatches.find((v) => !oppositeRegex.test(v.name));
+  if (nonOpposite) {
+    return {
+      voice: nonOpposite,
+      pitchHint: gender === 'male' ? 0.88 : 1.08,
+      matchedGender: false,
+      hasLangVoice: true,
+    };
+  }
+
+  return { voice: null, pitchHint: 1, matchedGender: false, hasLangVoice: true };
+}
+
+export function stopBrowserSpeech(): void {
+  if (activePreviewAudio) {
+    activePreviewAudio.pause();
+    activePreviewAudio.currentTime = 0;
+    activePreviewAudio = null;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
   }
 }
 
@@ -256,15 +1109,25 @@ export function previewWithBrowserSpeech(
   text: string,
   lang = 'en-US',
   onEnded?: () => void,
+  gender: VoiceGender = 'female',
+  rate = 1,
+  resolvedVoices?: SpeechSynthesisVoice[],
 ): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onEnded?.();
     return false;
   }
-  window.speechSynthesis.cancel();
+  stopBrowserSpeech();
+  const picked = pickSystemSpeechVoice(lang, gender, resolvedVoices);
+  if (!picked.voice) {
+    onEnded?.();
+    return false;
+  }
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = lang;
-  utterance.rate = 1;
+  utterance.lang = picked.voice.lang || lang;
+  utterance.voice = picked.voice;
+  utterance.pitch = picked.pitchHint;
+  utterance.rate = rate;
   if (onEnded) {
     utterance.onend = onEnded;
     utterance.onerror = onEnded;
@@ -273,8 +1136,80 @@ export function previewWithBrowserSpeech(
   return true;
 }
 
-export function stopBrowserSpeech(): void {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
+/**
+ * Plays an immediate sample preview for any selected voice model:
+ *  - If already installed in OPFS (or `allowDownload: true`), synthesizes and plays genuine neural ONNX speech.
+ *  - Otherwise waits for browser `speechSynthesis` voices and plays ONLY if a gender-appropriate OS voice exists
+ *    (never substituting a female Chrome voice when Male is selected).
+ */
+export async function previewVoiceSample(params: {
+  voiceId: string;
+  customText?: string;
+  speed?: number;
+  allowDownload?: boolean;
+  onProgress?: (event: TtsProgressEvent) => void;
+  onEnded?: () => void;
+}): Promise<{
+  source: 'piper-neural' | 'os-speech' | 'missing-os-voice';
+  label: string;
+  missingGender?: VoiceGender;
+}> {
+  const { voiceId, customText, speed = 1, allowDownload = false, onProgress, onEnded } = params;
+  const spec = resolveVoiceModel(voiceId);
+  const text = (customText || spec.sampleSentence).trim();
+  stopBrowserSpeech();
+
+  const playBlobUrl = async (url: string) => {
+    const audio = new Audio(url);
+    activePreviewAudio = audio;
+    audio.onended = () => {
+      activePreviewAudio = null;
+      onEnded?.();
+    };
+    audio.onerror = () => {
+      activePreviewAudio = null;
+      onEnded?.();
+    };
+    await audio.play();
+  };
+
+  // Check if neural WAV preview was already synthesized this session
+  const cacheKey = `${spec.id}@${speed.toFixed(2)}@${text.slice(0, 48)}`;
+  const memUrl = previewAudioCache.get(cacheKey);
+  if (memUrl) {
+    await playBlobUrl(memUrl);
+    return { source: 'piper-neural', label: spec.label };
   }
+
+  // If the ONNX file is cached in OPFS OR user requested neural preview download, play genuine neural speech
+  const hasCachedModel =
+    spec.backend === 'indic-tiny'
+      ? await isIndicTinyModelCached(spec.indicRepo || '')
+      : Boolean(await readOpfsBlob(`${spec.modelKey}.onnx`));
+  if (hasCachedModel || allowDownload) {
+    const masteredWav = await synthesizeWithPiperOnnx(text, spec, speed, onProgress);
+    const url = URL.createObjectURL(masteredWav);
+    previewAudioCache.set(cacheKey, url);
+    await playBlobUrl(url);
+    return { source: 'piper-neural', label: spec.label };
+  }
+
+  // Instant zero-download fallback: await OS voice list and require gender-safe match
+  const sysVoices = await getSystemVoicesAsync();
+  const picked = pickSystemSpeechVoice(spec.languageCode, spec.gender, sysVoices);
+  if (!picked.voice) {
+    onEnded?.();
+    return {
+      source: 'missing-os-voice',
+      label: spec.label,
+      missingGender: spec.gender,
+    };
+  }
+
+  const started = previewWithBrowserSpeech(text, spec.languageCode, onEnded, spec.gender, speed, sysVoices);
+  return {
+    source: started ? 'os-speech' : 'missing-os-voice',
+    label: spec.label,
+    ...(started ? {} : { missingGender: spec.gender }),
+  };
 }

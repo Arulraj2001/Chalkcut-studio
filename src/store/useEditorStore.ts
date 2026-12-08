@@ -6,6 +6,9 @@ import {
   type Clip,
   type EditorMode,
   type Keyframe,
+  type McqDeckConfig,
+  type McqQuestionItem,
+  type McqThemeId,
   type MediaAsset,
   type Project,
   type ProjectSettings,
@@ -20,6 +23,14 @@ import {
   buildProjectFromDeckPlan,
   relayoutSceneClips,
 } from '../engine/notebookLayoutBuilder';
+import {
+  buildBaseMcqProjectShell,
+  buildMcqQuestionSceneAndClips,
+  buildMcqScoreSummarySceneAndClips,
+  synthesizeMcqSceneAudioBundle,
+  type SynthesizedMcqSceneAudio,
+} from '../engine/mcqSceneBuilder';
+import { synthesizeCountdownWav } from '../engine/audioSynth';
 import { generatePiperNarration } from '../engine/piperTtsEngine';
 import type { ContentLanguage, GeneratedDeckPlan } from '../engine/textToSlidesEngine';
 import {
@@ -157,6 +168,7 @@ interface EditorState {
     fps: number;
     language: ContentLanguage;
     interSlidePauseSec: number;
+    captions?: Project['settings']['captions'];
     narrations: Array<{
       sceneIndex: number;
       blob: Blob;
@@ -174,10 +186,36 @@ interface EditorState {
     speakingSpeed: number;
     cloudApiKey?: string;
   }) => Promise<{ warning?: string; duration: number }>;
+  createProjectFromMcqDeck: (params: {
+    name: string;
+    items: McqQuestionItem[];
+    mcqConfig: McqDeckConfig;
+    aspectRatio: AspectRatio;
+    fps: number;
+    language: ContentLanguage;
+    voiceId: string;
+    speakingSpeed: number;
+    sceneAudios: SynthesizedMcqSceneAudio[];
+    summaryNarration?: { blob: Blob; duration: number; voiceId: string };
+  }) => Promise<Project>;
+  rebuildMcqScene: (params: {
+    sceneId: string;
+    updatedMeta: McqQuestionItem;
+    themeId?: McqThemeId;
+    timerStyle?: 'ring' | 'bar';
+    regenerateAudio?: boolean;
+    voiceId?: string;
+    speakingSpeed?: number;
+  }) => Promise<void>;
 
   // Clip mutations (shared model)
   addTextToActiveScene: (presetText?: string, startTimeOverride?: number) => void;
-  addShapeToActiveScene: (kind: ShapeKind, fill?: string, startTimeOverride?: number) => void;
+  addShapeToActiveScene: (
+    kind: ShapeKind,
+    fill?: string,
+    startTimeOverride?: number,
+    ctaOptions?: { ctaKind: 'welcome' | 'like' | 'subscribe' | 'comment' | 'share'; label?: string },
+  ) => void;
   addIllustrationToActiveScene: (name: string, dataUrl: string) => void;
   addAssetAsClip: (asset: MediaAsset, options?: { trackId?: TrackRole; startTime?: number; sceneId?: string }) => void;
   updateClip: (clipId: string, patch: Partial<Clip>, recordHistory?: boolean) => void;
@@ -867,6 +905,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       fps,
       language,
       interSlidePauseSec,
+      captions,
       narrations,
     }) => {
       const baseProject = buildProjectFromDeckPlan({
@@ -876,6 +915,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
         language,
         interSlidePauseSec,
       });
+      if (captions) {
+        baseProject.settings.captions = captions;
+      }
 
       const narrationByIdx = new Map(narrations.map((n) => [n.sceneIndex, n]));
       const updatedScenesRaw: Scene[] = baseProject.scenes.map((scene, idx) => {
@@ -1075,6 +1117,365 @@ export const useEditorStore = create<EditorState>((set, get) => {
       return { warning: result.warning, duration: result.duration };
     },
 
+    createProjectFromMcqDeck: async ({
+      name,
+      items,
+      mcqConfig,
+      aspectRatio,
+      fps,
+      language,
+      voiceId,
+      speakingSpeed,
+      sceneAudios,
+      summaryNarration,
+    }) => {
+      const builtScenes: Scene[] = [];
+      const builtClips: Clip[] = [];
+      const createdAssetIds: string[] = [];
+      let cursor = 0;
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const sceneId = createId('scene');
+        const audioBundle = sceneAudios[i];
+        const built = buildMcqQuestionSceneAndClips({
+          item,
+          index: i,
+          totalQuestions: items.length,
+          sceneId,
+          startTime: cursor,
+          aspectRatio,
+          themeId: mcqConfig.themeId,
+          timerStyle: mcqConfig.timerStyle,
+          scoring: mcqConfig.scoring,
+          language,
+          stageDurations: audioBundle?.stageDurations,
+        });
+
+        builtScenes.push(built.scene);
+        builtClips.push(...built.clips);
+
+        if (audioBundle?.narrationBlob && audioBundle.narrationDuration > 0.1) {
+          const asset = await get().saveGeneratedAudioAsset(
+            audioBundle.narrationBlob,
+            `MCQ ${i + 1} Voice-Over`,
+            'narration',
+            audioBundle.narrationDuration,
+          );
+          createdAssetIds.push(asset.id);
+          const a1Id = createId('clip');
+          built.scene.narrationClipId = a1Id;
+          builtClips.push({
+            id: a1Id,
+            trackId: 'A1',
+            sceneId,
+            type: 'audio',
+            name: `Q${i + 1} Narration`,
+            startTime: built.scene.startTime,
+            duration: roundTime(audioBundle.narrationDuration),
+            trimStart: 0,
+            assetId: asset.id,
+            transform: { x: 0, y: 0, width: 100, height: 100, scale: 1, rotation: 0, opacity: 1, crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+            animation: { preset: 'none', duration: 0, easing: 'linear' },
+            effects: { ...DEFAULT_VISUAL_EFFECTS },
+            keyframes: [],
+            audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 1 },
+            ttsMeta: {
+              text: audioBundle.transcript,
+              voiceId,
+              engine: audioBundle.narrationEngine,
+              generatedAt: Date.now(),
+              speakingSpeed,
+            },
+          });
+        }
+
+        if (built.timerWindow && (item.tickSound || item.finalBeepSec > 0 || item.stages.answerReveal)) {
+          const cdWav =
+            audioBundle?.countdownBlob && audioBundle.countdownDuration > 0
+              ? { blob: audioBundle.countdownBlob, duration: audioBundle.countdownDuration }
+              : synthesizeCountdownWav({
+                  durationSec: built.timerWindow.duration,
+                  tickEnabled: item.tickSound,
+                  finalWarningSec: item.finalBeepSec,
+                  revealChime: item.stages.answerReveal,
+                });
+          const sfxAsset = await get().saveGeneratedAudioAsset(
+            cdWav.blob,
+            `Q${i + 1} Countdown SFX`,
+            'sfx',
+            cdWav.duration,
+          );
+          createdAssetIds.push(sfxAsset.id);
+          builtClips.push({
+            id: createId('clip'),
+            trackId: 'A3',
+            sceneId,
+            type: 'audio',
+            name: `Q${i + 1} Timer SFX`,
+            startTime: built.timerWindow.startTime,
+            duration: roundTime(cdWav.duration),
+            trimStart: 0,
+            assetId: sfxAsset.id,
+            transform: { x: 0, y: 0, width: 100, height: 100, scale: 1, rotation: 0, opacity: 1, crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+            animation: { preset: 'none', duration: 0, easing: 'linear' },
+            effects: { ...DEFAULT_VISUAL_EFFECTS },
+            keyframes: [],
+            audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 0.72 },
+          });
+        }
+
+        cursor += built.scene.duration;
+      }
+
+      if (mcqConfig.scoring.enabled && mcqConfig.scoring.includeScoreSummary) {
+        const sumDur = summaryNarration ? Math.max(4.5, summaryNarration.duration + 0.5) : 5.5;
+        const sumBuilt = buildMcqScoreSummarySceneAndClips({
+          items,
+          scoring: mcqConfig.scoring,
+          aspectRatio,
+          themeId: mcqConfig.themeId,
+          language,
+          startTime: cursor,
+          orderIndex: builtScenes.length,
+          durationSec: sumDur,
+        });
+        builtScenes.push(sumBuilt.scene);
+        builtClips.push(...sumBuilt.clips);
+
+        if (summaryNarration) {
+          const sumAsset = await get().saveGeneratedAudioAsset(
+            summaryNarration.blob,
+            'MCQ Score Summary Voice',
+            'narration',
+            summaryNarration.duration,
+          );
+          createdAssetIds.push(sumAsset.id);
+          const a1Sum = createId('clip');
+          sumBuilt.scene.narrationClipId = a1Sum;
+          builtClips.push({
+            id: a1Sum,
+            trackId: 'A1',
+            sceneId: sumBuilt.scene.id,
+            type: 'audio',
+            name: 'Score Summary Narration',
+            startTime: sumBuilt.scene.startTime,
+            duration: roundTime(summaryNarration.duration),
+            trimStart: 0,
+            assetId: sumAsset.id,
+            transform: { x: 0, y: 0, width: 100, height: 100, scale: 1, rotation: 0, opacity: 1, crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+            animation: { preset: 'none', duration: 0, easing: 'linear' },
+            effects: { ...DEFAULT_VISUAL_EFFECTS },
+            keyframes: [],
+            audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 1 },
+            ttsMeta: {
+              text: sumBuilt.script,
+              voiceId: summaryNarration.voiceId,
+              engine: 'piper-onnx',
+              generatedAt: Date.now(),
+              speakingSpeed,
+            },
+          });
+        }
+      }
+
+      const finalProject = buildBaseMcqProjectShell({
+        name,
+        aspectRatio,
+        fps,
+        language,
+        mcqConfig,
+        scenes: builtScenes,
+        clips: builtClips,
+      });
+      finalProject.assetIds = createdAssetIds;
+
+      await saveProject(finalProject);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(ACTIVE_PROJECT_SESSION_KEY, finalProject.id);
+      }
+
+      const firstScene = finalProject.scenes[0];
+      const settledSec = firstScene ? Math.min(1.1, firstScene.duration * 0.2) : 0;
+      set((s) => ({
+        projects: [finalProject, ...s.projects],
+        activeProjectId: finalProject.id,
+        editorMode: 'simple',
+        activeSceneId: firstScene?.id ?? null,
+        selectedClipIds: [],
+        currentFrame: secondsToFrames(settledSec, finalProject.settings.fps),
+        isPlaying: false,
+        past: [],
+        future: [],
+      }));
+      get().pushToast('success', `Generated MCQ video "${finalProject.name}" (${finalProject.scenes.length} scenes).`);
+      return finalProject;
+    },
+
+    rebuildMcqScene: async ({
+      sceneId,
+      updatedMeta,
+      themeId,
+      timerStyle,
+      regenerateAudio = false,
+      voiceId,
+      speakingSpeed = 1,
+    }) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const targetIdx = proj.scenes.findIndex((s) => s.id === sceneId);
+      if (targetIdx === -1) return;
+      const targetScene = proj.scenes[targetIdx];
+      const mcqScenes = proj.scenes.filter((s) => Boolean(s.mcqMeta));
+      const mcqIdx = mcqScenes.findIndex((s) => s.id === sceneId);
+      const qIndex = mcqIdx >= 0 ? mcqIdx : targetIdx;
+      const totalQ = Math.max(1, mcqScenes.length);
+
+      const resolvedTheme = themeId ?? targetScene.mcqThemeId ?? proj.mcqConfig?.themeId ?? 'competitive-exam';
+      const resolvedTimerStyle = timerStyle ?? targetScene.mcqTimerStyle ?? proj.mcqConfig?.timerStyle ?? 'ring';
+      const scoring = proj.mcqConfig?.scoring ?? {
+        enabled: false,
+        pointsPerCorrect: 1,
+        negativeMark: 0,
+        showRunningBadge: false,
+        includeScoreSummary: false,
+      };
+      const existingA1 = proj.clips.find((c) => c.sceneId === sceneId && c.trackId === 'A1');
+      const useVoiceId = voiceId ?? existingA1?.ttsMeta?.voiceId ?? 'en_US-hfc_female-medium';
+      const lang = proj.settings.defaultLanguage ?? 'en';
+
+      let audioBundle: SynthesizedMcqSceneAudio | undefined;
+      if (regenerateAudio) {
+        let storedKey: string | undefined;
+        try {
+          storedKey = localStorage.getItem('chalkcut_optional_gemini_key') ?? undefined;
+        } catch {
+          storedKey = undefined;
+        }
+        audioBundle = await synthesizeMcqSceneAudioBundle({
+          item: updatedMeta,
+          index: qIndex,
+          totalQuestions: totalQ,
+          language: lang,
+          voiceId: useVoiceId,
+          speakingSpeed,
+          cloudApiKey: storedKey,
+        });
+      }
+
+      const built = buildMcqQuestionSceneAndClips({
+        item: updatedMeta,
+        index: qIndex,
+        totalQuestions: totalQ,
+        sceneId,
+        startTime: targetScene.startTime,
+        aspectRatio: proj.settings.aspectRatio,
+        themeId: resolvedTheme,
+        timerStyle: resolvedTimerStyle,
+        scoring,
+        language: lang,
+        stageDurations: audioBundle?.stageDurations,
+      });
+
+      const oldDuration = targetScene.duration;
+      const newDuration = built.scene.duration;
+      const deltaDur = roundTime(newDuration - oldDuration);
+      const newAssetIds: string[] = [];
+      const extraAudioClips: Clip[] = [];
+
+      if (audioBundle?.narrationBlob) {
+        const a1Asset = await get().saveGeneratedAudioAsset(
+          audioBundle.narrationBlob,
+          `MCQ ${qIndex + 1} Voice-Over`,
+          'narration',
+          audioBundle.narrationDuration,
+        );
+        newAssetIds.push(a1Asset.id);
+        const a1Id = createId('clip');
+        built.scene.narrationClipId = a1Id;
+        extraAudioClips.push({
+          id: a1Id,
+          trackId: 'A1',
+          sceneId,
+          type: 'audio',
+          name: `Q${qIndex + 1} Narration`,
+          startTime: built.scene.startTime,
+          duration: roundTime(audioBundle.narrationDuration),
+          trimStart: 0,
+          assetId: a1Asset.id,
+          transform: { x: 0, y: 0, width: 100, height: 100, scale: 1, rotation: 0, opacity: 1, crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+          animation: { preset: 'none', duration: 0, easing: 'linear' },
+          effects: { ...DEFAULT_VISUAL_EFFECTS },
+          keyframes: [],
+          audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 1 },
+          ttsMeta: {
+            text: audioBundle.transcript,
+            voiceId: useVoiceId,
+            engine: audioBundle.narrationEngine,
+            generatedAt: Date.now(),
+            speakingSpeed,
+          },
+        });
+      } else if (existingA1) {
+        extraAudioClips.push(existingA1);
+        built.scene.narrationClipId = existingA1.id;
+      }
+
+      if (built.timerWindow && (updatedMeta.tickSound || updatedMeta.finalBeepSec > 0 || updatedMeta.stages.answerReveal)) {
+        const cdWav = audioBundle?.countdownBlob
+          ? { blob: audioBundle.countdownBlob, duration: audioBundle.countdownDuration }
+          : synthesizeCountdownWav({
+              durationSec: built.timerWindow.duration,
+              tickEnabled: updatedMeta.tickSound,
+              finalWarningSec: updatedMeta.finalBeepSec,
+              revealChime: updatedMeta.stages.answerReveal,
+            });
+        const sfxAsset = await get().saveGeneratedAudioAsset(
+          cdWav.blob,
+          `Q${qIndex + 1} Countdown SFX`,
+          'sfx',
+          cdWav.duration,
+        );
+        newAssetIds.push(sfxAsset.id);
+        extraAudioClips.push({
+          id: createId('clip'),
+          trackId: 'A3',
+          sceneId,
+          type: 'audio',
+          name: `Q${qIndex + 1} Timer SFX`,
+          startTime: built.timerWindow.startTime,
+          duration: roundTime(cdWav.duration),
+          trimStart: 0,
+          assetId: sfxAsset.id,
+          transform: { x: 0, y: 0, width: 100, height: 100, scale: 1, rotation: 0, opacity: 1, crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+          animation: { preset: 'none', duration: 0, easing: 'linear' },
+          effects: { ...DEFAULT_VISUAL_EFFECTS },
+          keyframes: [],
+          audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 0.72 },
+        });
+      }
+
+      commitProjectMutation((p) => {
+        const nextScenesRaw = p.scenes.map((s) => (s.id === sceneId ? built.scene : s));
+        const nextScenes = recalculateSceneTimings(nextScenesRaw);
+        const subsequentIds = new Set(p.scenes.slice(targetIdx + 1).map((s) => s.id));
+        const untouchedClips = p.clips
+          .filter((c) => c.sceneId !== sceneId)
+          .map((c) =>
+            c.sceneId && subsequentIds.has(c.sceneId)
+              ? { ...c, startTime: roundTime(Math.max(0, c.startTime + deltaDur)) }
+              : c,
+          );
+        return {
+          ...p,
+          scenes: nextScenes,
+          clips: [...untouchedClips, ...built.clips, ...extraAudioClips],
+          assetIds: Array.from(new Set([...p.assetIds, ...newAssetIds])),
+        };
+      });
+      get().pushToast('success', 'Updated MCQ scene & synchronized timeline.');
+    },
+
     addTextToActiveScene: (presetText, startTimeOverride) => {
       const state = get();
       const proj = getActiveProjectFromState(state);
@@ -1104,7 +1505,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set({ selectedClipIds: [clip.id] });
     },
 
-    addShapeToActiveScene: (kind, fill = '#DBEAFE', startTimeOverride) => {
+    addShapeToActiveScene: (kind, fill = '#DBEAFE', startTimeOverride, ctaOptions) => {
       const state = get();
       const proj = getActiveProjectFromState(state);
       if (!proj) return;
@@ -1113,25 +1514,40 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const startTime =
         startTimeOverride !== undefined ? roundTime(Math.max(0, startTimeOverride)) : scene.startTime;
 
+      const isCta = kind === 'cta-pill';
+      const ctaKind = ctaOptions?.ctaKind ?? 'subscribe';
+      const ctaDefaults: Record<
+        NonNullable<typeof ctaOptions>['ctaKind'],
+        { name: string; fill: string; stroke: string; text: string }
+      > = {
+        welcome: { name: 'Welcome Greeting', fill: '#EEF2FF', stroke: '#4F46E5', text: 'WELCOME LEARNERS!' },
+        like: { name: 'Like CTA Button', fill: '#EFF6FF', stroke: '#2563EB', text: 'LIKE THIS LESSON' },
+        subscribe: { name: 'Subscribe + Bell CTA', fill: '#DC2626', stroke: '#991B1B', text: 'SUBSCRIBE' },
+        comment: { name: 'Comment CTA Prompt', fill: '#FFFBEB', stroke: '#D97706', text: 'COMMENT BELOW' },
+        share: { name: 'Share CTA Pill', fill: '#ECFDF5', stroke: '#059669', text: 'SHARE VIDEO' },
+      };
       const isSketch =
-        kind.startsWith('sketch-') || kind === 'highlighter' || kind === 'sticky-note' || kind === 'stamp';
-      const resolvedStroke =
-        kind === 'sketch-circle' || kind === 'sketch-arrow'
+        kind.startsWith('sketch-') || kind === 'highlighter' || kind === 'sticky-note' || kind === 'stamp' || isCta;
+      const resolvedStroke = isCta
+        ? ctaDefaults[ctaKind].stroke
+        : kind === 'sketch-circle' || kind === 'sketch-arrow'
           ? '#DC2626'
           : kind === 'stamp'
             ? '#15803D'
             : kind === 'sketch-box'
               ? '#0F172A'
               : '#2563EB';
-      const resolvedFill =
-        kind === 'sketch-box' || kind === 'sketch-circle' || kind === 'sketch-arrow' || kind === 'sketch-underline'
+      const resolvedFill = isCta
+        ? fill || ctaDefaults[ctaKind].fill
+        : kind === 'sketch-box' || kind === 'sketch-circle' || kind === 'sketch-arrow' || kind === 'sketch-underline'
           ? 'transparent'
           : fill;
 
       const clip = makeShapeClip({
         sceneId: scene.id,
-        name:
-          kind === 'circle'
+        name: isCta
+          ? ctaDefaults[ctaKind].name
+          : kind === 'circle'
             ? 'Circle Shape'
             : kind === 'arrow'
               ? 'Pointer Arrow'
@@ -1154,28 +1570,33 @@ export const useEditorStore = create<EditorState>((set, get) => {
         startTime,
         duration: scene.duration,
         x: proj.settings.width / 2,
-        y: proj.settings.height / 2,
+        y: isCta ? Math.round(proj.settings.height * 0.8) : proj.settings.height / 2,
+        trackId: isCta ? 'V4' : 'V2',
         width:
           kind === 'divider' || kind === 'sketch-underline'
             ? 380
             : kind === 'highlighter'
               ? 460
-              : kind === 'sketch-arrow'
-                ? 220
-                : 340,
+              : isCta
+                ? 360
+                : kind === 'sketch-arrow'
+                  ? 220
+                  : 340,
         height:
           kind === 'divider' || kind === 'sketch-underline'
             ? 20
             : kind === 'highlighter'
               ? 56
-              : kind === 'arrow' || kind === 'sketch-arrow'
-                ? 90
-                : kind === 'stamp'
-                  ? 120
-                  : 220,
+              : isCta
+                ? 88
+                : kind === 'arrow' || kind === 'sketch-arrow'
+                  ? 90
+                  : kind === 'stamp'
+                    ? 120
+                    : 220,
         fill: resolvedFill,
         stroke: resolvedStroke,
-        strokeWidth: kind === 'callout' || isSketch ? 4 : 0,
+        strokeWidth: kind === 'callout' || isSketch ? 3.5 : 0,
       });
 
       if (isSketch && clip.shapeStyle) {
@@ -1185,10 +1606,12 @@ export const useEditorStore = create<EditorState>((set, get) => {
           doubleStroke: kind === 'sketch-box',
           arrowDirection: kind === 'sketch-arrow' ? 'curved-right' : undefined,
           stampText: kind === 'stamp' ? 'KEY FACT!' : undefined,
+          ctaKind: isCta ? ctaKind : undefined,
+          badgeText: isCta ? (ctaOptions?.label || ctaDefaults[ctaKind].text) : undefined,
           tiltDeg: kind === 'sticky-note' ? -3 : kind === 'stamp' ? -11 : undefined,
         };
         clip.animation = {
-          preset: kind === 'highlighter' ? 'highlight-wipe' : kind === 'sticky-note' || kind === 'stamp' ? 'pop-up' : 'draw-on',
+          preset: kind === 'highlighter' ? 'highlight-wipe' : kind === 'sticky-note' || kind === 'stamp' || isCta ? 'pop-up' : 'draw-on',
           duration: 0.7,
           easing: 'ease-out',
         };
