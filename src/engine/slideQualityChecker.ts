@@ -223,7 +223,30 @@ export function checkProjectSlideQuality(
       }
     }
 
-    // 5. Missing media assets
+    // 5. Bottom Caption Safe-Zone check when captions are enabled
+    const capSettings = project.settings.captions;
+    if (capSettings?.enabled && capSettings.position !== 'top') {
+      const capTopBoundary = project.settings.height * 0.895;
+      for (const vc of visualClips) {
+        if (vc.type === 'text' || vc.shapeStyle?.kind === 'callout-banner' || vc.shapeStyle?.kind === 'sticky-note') {
+          const r = rectOf(vc);
+          if (r.bottom > capTopBoundary) {
+            issues.push({
+              id: `q_${vc.id}_caption_overlap`,
+              sceneId: scene.id,
+              sceneIndex: idx,
+              sceneTitle: scene.title,
+              severity: 'warning',
+              category: 'element-overlap',
+              message: `"${vc.name}" enters the bottom caption safe zone and may collide with subtitles.`,
+              suggestion: 'Move the bottom card slightly upward or switch captions to top.',
+            });
+          }
+        }
+      }
+    }
+
+    // 6. Missing media assets
     if (assetUrlMap) {
       for (const clip of sceneClips) {
         if (

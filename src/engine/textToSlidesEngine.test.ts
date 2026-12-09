@@ -1191,3 +1191,220 @@ test('Authentic Indian English (en-IN) Female & Male voices, OS voice priority, 
   const profile = getMasteringProfileForVoice({ voiceId: priya.id, gender: 'female', langGroup: 'en' });
   assert.ok(profile.presenceBoostDb >= 3.0);
 });
+
+test('Audit regression: Computer Networks Unit 9 preserves formulas, numericals, MCQs, answer keys, and content-driven diagrams', () => {
+  const cnLesson = `# Computer Networks — Unit 9 Complete One-Shot Revision
+## Data Communication Components and Data Flow
+- Definition: Data communication is the exchange of binary data between two devices via a guided or unguided transmission medium under a shared protocol.
+- Working Principle: A sender encodes a message into electromagnetic signals, transmits across a channel subject to noise, and the receiver decodes the bits.
+- Simplex Mode: Communication is strictly unidirectional, where one station only transmits and the other only receives, such as television broadcasting.
+- Half-Duplex and Full-Duplex: Half-duplex alternates transmission directions one at a time, whereas full-duplex transmits simultaneously in both directions.
+
+## Channel Capacity — Nyquist and Shannon Limits
+- Nyquist Bit Rate: Defines theoretical maximum data rate for a noiseless channel of bandwidth B Hz using L discrete signal voltage levels.
+- Formula: Nyquist Capacity C = 2 x B x log2(L) bits per second, assuming zero thermal or impulse noise.
+- Shannon-Hartley Theorem: Defines upper bound on error-free data rate over a noisy channel with bandwidth B Hz and linear signal-to-noise ratio SNR.
+- Formula: Shannon Capacity C = B x log2(1 + SNR) bits per second, where linear SNR = 10^(SNR_dB / 10).
+
+## Numerical Problem — Sliding Window Link Efficiency
+- Formula: Ratio a = Tp / Tt, Stop-and-Wait efficiency eta = 1 / (1 + 2a), and Sliding Window efficiency eta = min(1, N / (1 + 2a)).
+- Example: A 1 Mbps satellite link has a one-way propagation delay of 250 ms and transmits 1000-byte frames. Find Stop-and-Wait efficiency.
+- Solution: Compute Tt = (1000 x 8) / 10^6 = 8 ms. Ratio a = 250 ms / 8 ms = 31.25. Efficiency eta = 1 / (1 + 2 x 31.25) = 1 / 63.5 = 0.01575.
+- Answer: Stop-and-Wait link efficiency is 1.57 percent, requiring window size N = 64 for 100 percent utilization.
+
+## OSI Reference Model — Layers 1 to 4
+- Layer 1 (Physical): Defines mechanical, electrical, and timing interfaces for raw bit transmission over physical media.
+- Layer 2 (Data Link): Provides node-to-node framing, physical MAC addressing, error detection/correction, and medium access control.
+- Layer 3 (Network): Performs host-to-host logical IP addressing, routing across internetworks, and packet fragmentation.
+- Layer 4 (Transport): Delivers process-to-process communication via 16-bit port numbers, segmentation, flow control, and reliability.
+
+## IPv4 Header Structure and Field Bit Lengths
+- Header Size: Minimum 20 bytes (HLEN = 5) up to 60 bytes (HLEN = 15) when 40 bytes of optional fields are included.
+- Version and Service: 4-bit Version (value 4), 4-bit HLEN (in 4-byte words), 8-bit Differentiated Services (DSCP/ECN), and 16-bit Total Length.
+- Fragmentation Fields: 16-bit Identification, 3-bit Flags (Bit 0 Reserved, Bit 1 Do Not Fragment DF, Bit 2 More Fragments MF), and 13-bit Fragment Offset.
+- Control Fields: 8-bit Time to Live (TTL), 8-bit Protocol (1=ICMP, 6=TCP, 17=UDP), 16-bit Header Checksum, and 32-bit Source/Destination IPs.
+
+## TCP Three-Way Handshake and Four-Way Teardown
+- Connection Establishment: Client sends SYN (seq=x), Server responds SYN-ACK (seq=y, ack=x+1), and Client confirms with ACK (seq=x+1, ack=y+1).
+- Ghost Byte Rule: Both SYN and FIN flags consume 1 sequence number each even when carrying zero bytes of application payload.
+- Graceful Termination: Each direction closes independently via FIN and ACK pairs (four segments total), preventing premature data truncation.
+- Warning: Client enters TIME-WAIT state for 2 x MSL after sending the final ACK to ensure lost final ACKs can be retransmitted safely.
+
+## Cryptography — Symmetric Ciphers and Hash Functions
+- Symmetric Key Cryptography: Uses one shared secret key for encryption and decryption, offering high throughput for bulk payload encryption.
+- DES and AES Standards: DES uses 64-bit blocks and a 56-bit key (16 rounds); AES uses 128-bit blocks and 128, 192, or 256-bit keys (10, 12, 14 rounds).
+- Cryptographic Hash Functions: SHA-256 produces a 256-bit fixed digest satisfying pre-image resistance, second pre-image resistance, and collision resistance.
+- Trap: Because arbitrary-length messages map to a fixed-length hash, collisions exist mathematically by the Pigeonhole Principle even if computationally infeasible.
+
+## Common Exam Traps and Misconceptions
+- Trap 1 (Baud vs Bit Rate): Baud rate measures signal symbol changes per second, equaling bit rate divided by log2(L), not always equal to bit rate.
+- Trap 2 (ICMP Layer): Although ICMP carries IP addresses, it is encapsulated inside IP datagrams and operates logically as a Network Layer helper protocol.
+- Trap 3 (Signature Keys): Confidentiality encrypts with the receiver's public key, whereas Digital Signatures sign with the sender's private key.
+- Trap 4 (Private Class B Range): Private Class B space spans 172.16.0.0 to 172.31.255.255; addresses starting with 172.32 are public internet IPs.
+
+## Comprehensive MCQ Practice — Question 5
+Match the routing protocol with its underlying algorithm and transport mechanism: (1) RIP, (2) OSPF, (3) BGP.
+A. 1-Link State/UDP, 2-Distance Vector/TCP, 3-Path Vector/IP.
+B. 1-Distance Vector/UDP, 2-Link State/IP, 3-Path Vector/TCP.
+C. 1-Path Vector/TCP, 2-Link State/UDP, 3-Distance Vector/IP.
+D. 1-Distance Vector/IP, 2-Path Vector/TCP, 3-Link State/UDP.
+
+## MCQ Practice Answer Key and Explanations — Part 2
+- Practice Q5 Answer: B — RIP uses Bellman-Ford over UDP 520, OSPF uses Dijkstra directly over IP 89, and BGP uses Path Vector over TCP 179.
+
+## Thank You — CS GovTech Radar
+- Thank you for watching this complete Unit 9 Computer Networks One-Shot Revision on CS GovTech Radar.`;
+
+  const deck = generateSlidesOfflineHeuristic({
+    rawText: cnLesson,
+    paperTheme: 'spiral-dotgrid',
+    channelName: 'CS GovTech Radar',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+
+  // 1. No Label: Description coercion into truncated 78-char tables
+  const dataComm = deck.slides.find((s) => s.title.includes('Data Communication'))!;
+  assert.notEqual(dataComm.layoutKind, 'sketch-table');
+  assert.ok(dataComm.bullets[0].includes('guided or unguided transmission medium'), 'Must preserve full sentence without 78-char truncation');
+
+  // 2. Nyquist & Shannon slide must render as formula-board with BOTH formulas
+  const capSlide = deck.slides.find((s) => s.title.includes('Channel Capacity'))!;
+  assert.equal(capSlide.layoutKind, 'formula-board');
+  assert.ok(capSlide.formulaSpec?.expression.includes('log2(L)'));
+  assert.ok(capSlide.formulaSpec?.secondaryExpression?.includes('log2(1 + SNR)'));
+
+  // 3. Numerical problem must stay atomic as worked-example, NEVER misclassified as a 1000 timeline!
+  const numSlides = deck.slides.filter((s) => s.title.includes('Sliding Window Link Efficiency'));
+  assert.equal(numSlides.length, 1, 'Worked numerical problem must stay atomic on 1 slide');
+  assert.equal(numSlides[0].layoutKind, 'worked-example');
+  assert.ok(numSlides[0].workedProblem?.answer.includes('1.57 percent'));
+
+  // 4. Content-driven parametric diagrams (OSI stack, IPv4 bitfield, TCP handshake) + NO fake CPU diagram on Cryptography!
+  const osiSlide = deck.slides.find((s) => s.title.includes('OSI Reference Model'))!;
+  assert.ok(osiSlide.diagramUrl && decodeURIComponent(osiSlide.diagramUrl).includes('Physical'));
+  const ipv4Slide = deck.slides.find((s) => s.title.includes('IPv4 Header Structure'))!;
+  assert.ok(ipv4Slide.diagramUrl && decodeURIComponent(ipv4Slide.diagramUrl).includes('4-bit'));
+  const tcpSlide = deck.slides.find((s) => s.title.includes('TCP Three-Way Handshake'))!;
+  assert.ok(tcpSlide.diagramUrl && decodeURIComponent(tcpSlide.diagramUrl).includes('SYN-ACK'));
+  const cryptoSlide = deck.slides.find((s) => s.title.includes('Cryptography'))!;
+  assert.ok(
+    !cryptoSlide.diagramUrl || !decodeURIComponent(cryptoSlide.diagramUrl).includes('ALU'),
+    'Cryptography slide must NEVER show a fake CPU/ALU diagram',
+  );
+
+  // 5. Common Exam Traps must NOT become steps-flow (STEP 01 -> STEP 02)
+  const trapSlide = deck.slides.find((s) => s.title.includes('Common Exam Traps'))!;
+  assert.notEqual(trapSlide.layoutKind, 'steps-flow');
+  assert.equal(trapSlide.allWarnings?.length, 4);
+
+  // 6. Question 5 (no '?') must stay atomic as quiz-circle with all 4 options AND resolve Answer B (index 1) from Answer Key!
+  const q5Slides = deck.slides.filter((s) => s.title.includes('Question 5'));
+  assert.equal(q5Slides.length, 1, 'MCQ Question 5 must not split across (1/2) and (2/2)');
+  assert.equal(q5Slides[0].layoutKind, 'quiz-circle');
+  assert.equal(q5Slides[0].quizOptions?.length, 4);
+  assert.equal(q5Slides[0].correctOptionIndex, 1, 'Answer Key must resolve Practice Q5 Answer B -> index 1');
+
+  // 7. Answer key slide must NOT render as worked-example
+  const akSlide = deck.slides.find((s) => s.title.includes('Answer Key'))!;
+  assert.equal(akSlide.layoutKind, 'qa-card');
+
+  // 8. Trailing Thank You section merges cleanly into outro-cta without duplication
+  assert.equal(deck.slides[deck.slides.length - 1].layoutKind, 'outro-cta');
+  assert.equal(deck.slides.filter((s) => s.title.includes('Thank You')).length, 1);
+
+  // 9. With bottom captions enabled, project quality check must report zero caption collisions
+  const proj = buildProjectFromDeckPlan({
+    plan: deck,
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    interSlidePauseSec: 0.5,
+  });
+  proj.settings.captions = { enabled: true, style: 'pill', position: 'bottom', fontSize: 'md' };
+  const qReport = checkProjectSlideQuality(proj);
+  assert.equal(qReport.errorCount, 0);
+  assert.ok(
+    !qReport.issues.some((i) => i.message.includes('caption safe zone')),
+    `Unexpected caption safe zone collisions: ${JSON.stringify(qReport.issues)}`,
+  );
+});
+
+test('Multi-discipline scalability: Mathematics, Science, History, Geography, and Economics generate domain-accurate slides without fake diagrams', () => {
+  const subjects: Array<{ domain: string; text: string; expectedLayout?: string }> = [
+    {
+      domain: 'mathematics',
+      text: `# Calculus: Chain Rule & Derivatives
+## Derivative Power & Chain Rule
+- Formula: dy/dx = (dy/du) * (du/dx)
+- Where u = inner differentiable function of x
+- Shortcut: Differentiate the outer shell first, keeping inner g(x) untouched.`,
+      expectedLayout: 'formula-board',
+    },
+    {
+      domain: 'science',
+      text: `# Cellular Respiration & Thermodynamics
+## ATP Yield in Aerobic Respiration
+- Glycolysis: Splits 6-carbon glucose into two 3-carbon pyruvate molecules inside the cytosol.
+- Krebs Cycle: Oxidizes acetyl-CoA in the mitochondrial matrix generating NADH and FADH2.
+- Electron Transport Chain: Drives oxidative phosphorylation to synthesize up to 32 ATP.`,
+    },
+    {
+      domain: 'history',
+      text: `# The French Revolution (1789–1799)
+## Major Revolutionary Milestones
+- 1789: Storming of the Bastille and Declaration of the Rights of Man.
+- 1791: Constitutional Monarchy established by the National Assembly.
+- 1793: Execution of Louis XVI and beginning of the Reign of Terror.
+- 1799: Napoleon Bonaparte rose to power via the Coup of 18 Brumaire.`,
+      expectedLayout: 'timeline-track',
+    },
+    {
+      domain: 'geography',
+      text: `# Earth's Atmosphere & Weather Layers
+## Atmospheric Strata Profile
+- Layer 1 (Troposphere): Lowest layer (0-12 km) containing 75% of atmospheric mass and all weather.
+- Layer 2 (Stratosphere): Houses the ozone layer absorbing harmful ultraviolet solar radiation.
+- Layer 3 (Mesosphere): Coldest atmospheric layer where most incoming meteors burn up.
+- Layer 4 (Thermosphere): Ionized upper layer enabling long-distance radio propagation and auroras.`,
+    },
+    {
+      domain: 'economics',
+      text: `# Macroeconomics: Monetary Policy Tools
+## Central Bank Liquidity Instruments
+- Repo Rate: Interest rate at which the central bank lends short-term funds to commercial banks.
+- Open Market Operations: Buying or selling government bonds to expand or contract money supply.
+- Cash Reserve Ratio: Minimum fraction of deposits commercial banks must hold as reserves.`,
+    },
+  ];
+
+  for (const s of subjects) {
+    const plan = generateSlidesOfflineHeuristic({
+      rawText: s.text,
+      paperTheme: 'spiral-dotgrid',
+      language: 'en',
+      narrationStyle: 'teacher',
+      speakingSpeed: 1.0,
+      aiMode: 'offline',
+    });
+    assert.equal(plan.subject, s.domain);
+    if (s.expectedLayout) {
+      assert.ok(
+        plan.slides.some((sl) => sl.layoutKind === s.expectedLayout),
+        `Expected ${s.expectedLayout} for ${s.domain}`,
+      );
+    }
+    // Never attach unrelated CPU/Polity diagrams to Math/Science/History/Geo/Economics!
+    for (const sl of plan.slides) {
+      if (sl.diagramUrl) {
+        const decoded = decodeURIComponent(sl.diagramUrl);
+        assert.ok(!decoded.includes('CONSTITUTION OF INDIA'), `${s.domain} leaked Polity diagram!`);
+        assert.ok(!decoded.includes('Control Unit (CU)'), `${s.domain} leaked CPU diagram!`);
+      }
+    }
+    const report = checkDeckPlanQuality(plan);
+    assert.equal(report.errorCount, 0, `${s.domain} quality errors: ${JSON.stringify(report.issues)}`);
+  }
+});

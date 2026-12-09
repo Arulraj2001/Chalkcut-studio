@@ -3,24 +3,48 @@ import type { PaperTheme, SlideIntent, SlideLayoutKind, SubjectDomain } from '..
 import {
   classifySlideIntent,
   classifySubjectDomain,
+  extractAnswerKeyEntries,
   extractChartDataFromText,
   extractComparisonPairs,
   extractFormulaParts,
+  extractKeyValuePairs,
   extractSentenceBreakdown,
   extractTimelineEvents,
+  extractWorkedProblem,
   selectLayoutForSlide,
   SUBJECT_PALETTES,
+  type ExtractedAnswerKeyItem,
   type ExtractedChartSpec,
   type ExtractedComparisonSpec,
   type ExtractedFormulaSpec,
+  type ExtractedKeyValue,
   type ExtractedTimelineEvent,
+  type ExtractedWorkedProblem,
   type SentenceBreakdownSpec,
 } from './subjectClassifier';
 import { buildDataChartSvgUrl } from './chartSvgBuilder';
 import { buildDomainDiagramDataUrl, selectDomainDiagramForSlide } from './diagramGenerators';
+import { buildContentDiagramSvgUrl } from './parametricDiagramBuilder';
 
 export type NarrationStyle = 'teacher' | 'revision' | 'documentary';
 export type ContentLanguage = 'en' | 'hi' | 'ta';
+
+export type SemanticBlockKind =
+  | 'title-cover'
+  | 'definition'
+  | 'key-value-list'
+  | 'bullet-list'
+  | 'process-steps'
+  | 'comparison'
+  | 'table'
+  | 'formula'
+  | 'worked-example'
+  | 'mcq'
+  | 'answer-key'
+  | 'timeline'
+  | 'warning-list'
+  | 'summary'
+  | 'outro-cta';
 
 export interface GeneratedSlidePlan {
   id: string;
@@ -29,7 +53,15 @@ export interface GeneratedSlidePlan {
   layoutKind: SlideLayoutKind;
   subject?: SubjectDomain;
   intent?: SlideIntent;
+  sectionGroup?: string;
+  slideNumber?: number;
+  totalSlides?: number;
+  semanticKind?: SemanticBlockKind;
   bullets: string[];
+  keyValuePairs?: ExtractedKeyValue[];
+  workedProblem?: ExtractedWorkedProblem;
+  answerKeyItems?: ExtractedAnswerKeyItem[];
+  allWarnings?: string[];
   highlightTerm?: string;
   keyTakeaway?: string;
   marginNote?: string;
@@ -38,6 +70,7 @@ export interface GeneratedSlidePlan {
   quizQuestion?: string;
   quizOptions?: string[];
   correctOptionIndex?: number;
+  mcqExplanation?: string;
   illustrationId?: string;
   diagramUrl?: string;
   chartSpec?: ExtractedChartSpec;
@@ -106,16 +139,26 @@ export function suggestIllustrationId(text: string, subject?: SubjectDomain): st
     subject === 'english'
       ? 'ill_grammar'
       : subject === 'computer-science'
-        ? 'ill_cpu'
-        : subject === 'reasoning'
-          ? 'ill_compass'
-          : subject === 'quantitative'
-            ? 'ill_formula'
-            : subject === 'data-interpretation'
-              ? 'ill_chart'
-              : subject === 'general-awareness'
+        ? 'ill_network'
+        : subject === 'mathematics'
+          ? 'ill_triangle'
+          : subject === 'science'
+            ? 'ill_atom'
+            : subject === 'history'
+              ? 'ill_timeline'
+              : subject === 'geography'
                 ? 'ill_globe'
-                : 'ill_book';
+                : subject === 'economics'
+                  ? 'ill_chart'
+                  : subject === 'reasoning'
+                    ? 'ill_compass'
+                    : subject === 'quantitative'
+                      ? 'ill_formula'
+                      : subject === 'data-interpretation'
+                        ? 'ill_chart'
+                        : subject === 'general-awareness'
+                          ? 'ill_globe'
+                          : 'ill_book';
   let bestHits = 0;
   for (const entry of ILLUSTRATION_KEYWORDS) {
     let hits = 0;
@@ -341,22 +384,24 @@ function buildTeacherNarration(params: {
 interface ParsedSection {
   title: string;
   bodyLines: string[];
+  sectionGroup?: string;
 }
 
 function splitRawTextIntoSections(rawText: string): ParsedSection[] {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const sections: ParsedSection[] = [];
   let current: ParsedSection | null = null;
+  let currentGroup = '';
 
-  const isHeadingLine = (line: string): string | null => {
+  const isHeadingLine = (line: string): { text: string; level: number } | null => {
     const t = line.trim();
     if (!t) return null;
-    const md = t.match(/^#{1,4}\s+(.+)$/);
-    if (md) return md[1].trim();
-    const topic = t.match(/^(?:topic|chapter|unit|lesson|section|part)\s*\d*[:.\-–]\s*(.+)$/i);
-    if (topic) return t;
-    if (t.length <= 72 && /^[A-Z0-9][A-Za-z0-9\s,&'():/-]{3,}$/.test(t) && !t.endsWith('.')) {
-      return t;
+    const md = t.match(/^(#{1,4})\s+(.+)$/);
+    if (md) return { text: md[2].trim(), level: md[1].length };
+    const topic = t.match(/^(?:topic|chapter|unit|lesson|section|part|block|module)\s*\d*[:.\-–]\s*(.+)$/i);
+    if (topic) return { text: t, level: 2 };
+    if (t.length <= 72 && /^[A-Z0-9][A-Za-z0-9\s,&'():/-]{3,}$/.test(t) && !t.endsWith('.') && !/^[A-D][.)]\s+/.test(t)) {
+      return { text: t, level: 2 };
     }
     return null;
   };
@@ -366,17 +411,20 @@ function splitRawTextIntoSections(rawText: string): ParsedSection[] {
     if (!trimmed) continue;
     const heading = isHeadingLine(trimmed);
     if (heading) {
+      if (heading.level === 1) {
+        currentGroup = heading.text;
+      }
       if (current && current.bodyLines.length > 0) {
         sections.push(current);
       } else if (current && current.title && sections.length === 0) {
-        // Empty top title followed directly by first subsection: advance cleanly to subsection heading
-        current.title = heading;
+        current.title = heading.text;
+        current.sectionGroup = currentGroup || undefined;
         continue;
       }
-      current = { title: heading, bodyLines: [] };
+      current = { title: heading.text, bodyLines: [], sectionGroup: currentGroup || undefined };
     } else {
       if (!current) {
-        current = { title: 'Introduction & Overview', bodyLines: [] };
+        current = { title: 'Introduction & Overview', bodyLines: [], sectionGroup: currentGroup || undefined };
       }
       current.bodyLines.push(trimmed);
     }
@@ -385,10 +433,9 @@ function splitRawTextIntoSections(rawText: string): ParsedSection[] {
     sections.push(current);
   }
 
-  // Sub-divide overly long sections while preserving Markdown table header rows across splits
+  // Sub-divide overly long sections cleanly while preserving atomic MCQs, worked numericals, and table headers
   const balanced: ParsedSection[] = [];
   for (const sec of sections) {
-    const joined = sec.bodyLines.join(' ');
     const pipeRows = sec.bodyLines.filter((l) => l.includes('|'));
     const isTableSection =
       pipeRows.length >= 2 && pipeRows.length >= Math.floor(sec.bodyLines.length * 0.6);
@@ -398,7 +445,7 @@ function splitRawTextIntoSections(rawText: string): ParsedSection[] {
       const headerRow = nonSepRows[0];
       const dataRows = nonSepRows.slice(1);
       if (dataRows.length <= 4) {
-        balanced.push({ title: sec.title, bodyLines: nonSepRows });
+        balanced.push({ title: sec.title, bodyLines: nonSepRows, sectionGroup: sec.sectionGroup });
         continue;
       }
       const rowsPerChunk = 3;
@@ -408,39 +455,56 @@ function splitRawTextIntoSections(rawText: string): ParsedSection[] {
         balanced.push({
           title: totalParts > 1 ? `${sec.title} (${partIdx}/${totalParts})` : sec.title,
           bodyLines: [headerRow, ...dataRows.slice(i, i + rowsPerChunk)],
+          sectionGroup: sec.sectionGroup,
         });
       }
       continue;
     }
 
-    // Expand overly long prose lines (>140 chars, non-table) BEFORE chunking so bullets never exceed 4 per slide silently
+    // Atomic check 1: MCQ block (stem + A/B/C/D options) must NEVER be split between options C and D!
+    const optionCount = sec.bodyLines.filter((l) => /^(?:[A-D]|\([A-D]\)|\d)[.)]\s+/.test(l)).length;
+    if (optionCount >= 2 && sec.bodyLines.length <= 8) {
+      balanced.push({ title: sec.title, bodyLines: sec.bodyLines, sectionGroup: sec.sectionGroup });
+      continue;
+    }
+
+    // Atomic check 2: Worked numerical problem (Formula / Example / Solution / Answer) must NEVER split mid-equation!
+    const hasExampleLine = sec.bodyLines.some((l) => /^(?:[-•*]\s*)?(?:example|problem|given)[:\s-]/i.test(l));
+    const hasSolutionOrAns = sec.bodyLines.some((l) => /^(?:[-•*]\s*)?(?:solution|answer|result)[:\s-]/i.test(l));
+    if (hasExampleLine && hasSolutionOrAns && sec.bodyLines.length <= 6) {
+      balanced.push({ title: sec.title, bodyLines: sec.bodyLines, sectionGroup: sec.sectionGroup });
+      continue;
+    }
+
+    // Only expand long unstructured prose paragraphs (>220 chars, not labeled bullets or equations)
     const expandedLines: string[] = [];
     for (const bl of sec.bodyLines) {
-      if (!bl.includes('|') && bl.length > 140) {
+      const isLabeledOrFormula = /^(?:[-•*]\s*)?(?:[A-Za-z0-9\s/()-]{2,36}:|\d+[.)]\s+|[A-D][.)]\s+)/.test(bl);
+      if (!bl.includes('|') && !isLabeledOrFormula && bl.length > 220) {
         const sents = splitIntoSentences(bl);
         expandedLines.push(...(sents.length > 0 ? sents : [bl]));
       } else {
         expandedLines.push(bl);
       }
     }
-    // Remove exact duplicate lines inside section
     const dedupedLines = expandedLines.filter((l, idx, arr) => idx === 0 || l.toLowerCase() !== arr[idx - 1].toLowerCase());
     if (dedupedLines.length === 0) continue;
 
-    // Split cleanly when >4 lines OR >440 characters so no bullet is silently dropped or shrunk tiny
+    // Split on whole-bullet boundaries ONLY when > 4 bullets or > 680 chars (preserving all points cleanly)
     const totalChars = dedupedLines.join(' ').length;
-    if (dedupedLines.length <= 4 && totalChars <= 440) {
-      balanced.push({ title: sec.title, bodyLines: dedupedLines });
+    if (dedupedLines.length <= 4 && totalChars <= 680) {
+      balanced.push({ title: sec.title, bodyLines: dedupedLines, sectionGroup: sec.sectionGroup });
       continue;
     }
 
-    const chunkSize = totalChars > 720 ? 3 : 4;
+    const chunkSize = totalChars > 920 ? 3 : 4;
     const totalParts = Math.ceil(dedupedLines.length / chunkSize);
     for (let i = 0; i < dedupedLines.length; i += chunkSize) {
       const partIdx = Math.floor(i / chunkSize) + 1;
       balanced.push({
         title: totalParts > 1 ? `${sec.title} (${partIdx}/${totalParts})` : sec.title,
         bodyLines: dedupedLines.slice(i, i + chunkSize),
+        sectionGroup: sec.sectionGroup,
       });
     }
   }
@@ -491,6 +555,58 @@ function buildOutroCtaSlide(params: {
   };
 }
 
+function resolveDeckAnswerKeys(slides: GeneratedSlidePlan[]): void {
+  const answerMap = new Map<string, { letter: string; explanation: string }>();
+
+  for (const s of slides) {
+    if (!s.answerKeyItems || s.answerKeyItems.length === 0) continue;
+    for (const item of s.answerKeyItems) {
+      if (!item.answerLetter) continue;
+      const numMatch = item.label.match(/(\d+)/);
+      if (!numMatch) continue;
+      const num = numMatch[1];
+      const prefix = /expected/i.test(item.label)
+        ? 'expected'
+        : /practice/i.test(item.label)
+          ? 'practice'
+          : 'q';
+      answerMap.set(`${prefix}_${num}`, { letter: item.answerLetter, explanation: item.explanation });
+      if (!answerMap.has(`any_${num}`)) {
+        answerMap.set(`any_${num}`, { letter: item.answerLetter, explanation: item.explanation });
+      }
+    }
+  }
+
+  if (answerMap.size === 0) return;
+
+  for (const s of slides) {
+    if (s.layoutKind !== 'quiz-circle' && s.layoutKind !== 'quiz') continue;
+    const titleNum = s.title.match(/(?:Question|Set|Q)\s*(\d+)/i)?.[1] ?? s.quizQuestion?.match(/\bQ(?:uestion)?\s*(\d+)/i)?.[1];
+    if (!titleNum) continue;
+    const key = /expected/i.test(s.title)
+      ? `expected_${titleNum}`
+      : /practice/i.test(s.title)
+        ? `practice_${titleNum}`
+        : `q_${titleNum}`;
+    const resolved = answerMap.get(key) ?? answerMap.get(`any_${titleNum}`);
+    if (!resolved) continue;
+
+    const letterIdx = resolved.letter.toUpperCase().charCodeAt(0) - 65;
+    if (s.quizOptions && letterIdx >= 0 && letterIdx < s.quizOptions.length) {
+      s.correctOptionIndex = letterIdx;
+      s.mcqExplanation = resolved.explanation;
+      if (!s.keyTakeaway) {
+        s.keyTakeaway = resolved.explanation;
+      }
+      const ansOpt = s.quizOptions[letterIdx];
+      s.narrationScript = s.narrationScript.replace(
+        /Notice that the correct answer is \*\*[^*]+\*\*\./,
+        `Notice that the correct answer is **${ansOpt}**. ${resolved.explanation}`,
+      );
+    }
+  }
+}
+
 export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): GeneratedDeckPlan {
   const cleaned = options.rawText.trim();
   if (!cleaned) {
@@ -503,13 +619,26 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       : classifySubjectDomain(cleaned);
   const subjectLabel = SUBJECT_PALETTES[deckSubject].label;
 
-  const rawSections = splitRawTextIntoSections(cleaned);
+  let rawSections = splitRawTextIntoSections(cleaned);
   const firstH1 = cleaned.match(/^\s*#\s+(.+)$/m)?.[1]?.trim();
   const deckTitle =
     options.deckTitle?.trim() ||
     firstH1 ||
     rawSections[0]?.title.replace(/\s*\(\d+\/\d+\)$/, '') ||
     'Study Lesson Notes';
+
+  // Detect if the final section is already a closing "Thank You / Subscribe" section
+  const lastSec = rawSections[rawSections.length - 1];
+  let trailingThankYouSection: ParsedSection | undefined;
+  if (
+    rawSections.length > 1 &&
+    lastSec &&
+    /^(?:thank\s*you|thanks|closing|conclusion|subscribe)\b/i.test(lastSec.title) &&
+    options.includeOutroCta !== false
+  ) {
+    trailingThankYouSection = lastSec;
+    rawSections = rawSections.slice(0, -1);
+  }
 
   const slides: GeneratedSlidePlan[] = [];
 
@@ -533,12 +662,14 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
     id: 'slide_intro',
     title: deckTitle,
     subtitle: introPreview[0]
-      ? clampClauseText(introPreview[0], 96)
+      ? clampClauseText(introPreview[0], 110)
       : `${subjectLabel} · Visual Lesson Guide`,
     layoutKind: 'title',
     subject: deckSubject,
     intent: 'intro',
-    bullets: introPreview.slice(0, 2).map((b) => clampClauseText(b, 120)),
+    sectionGroup: rawSections[0]?.sectionGroup || deckTitle,
+    semanticKind: 'title-cover',
+    bullets: introPreview.slice(0, 2).map((b) => clampClauseText(b, 160)),
     highlightTerm: extractHighlightTerm(deckTitle, introPreview),
     marginNote: channelName || subjectLabel,
     keyTakeaway: `${rawSections.length} visual topics explained step by step`,
@@ -566,16 +697,22 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       .map(cleanBullet)
       .filter(Boolean);
 
-    const warningLine = rawBullets.find((b) => /^(?:warning|caution|important|trap|exception)[:\s-]/i.test(b));
+    const warningLines = rawBullets.filter((b) => /^(?:warning|caution|important|trap(?:\s*\d+)?|exception)[:\s(-]/i.test(b));
+    const isTrapCollection =
+      /\b(?:traps?|misconceptions?|warnings?|pitfalls?)\b/i.test(sec.title) || warningLines.length >= 2;
+    const warningLine = isTrapCollection ? undefined : warningLines[0];
     const tipLine = rawBullets.find(
-      (b) => b !== warningLine && /^(?:tip|shortcut|trick|key takeaway|remember|note)[:\s-]/i.test(b),
+      (b) =>
+        b !== warningLine &&
+        !warningLines.includes(b) &&
+        /^(?:tip|shortcut|trick|key takeaway|remember|note)[:\s-]/i.test(b),
     );
     const allMain = rawBullets
       .filter((b) => b !== warningLine && b !== tipLine)
-      .map((b) => clampClauseText(b, 195));
-    const mainBullets = allMain.slice(0, 4);
+      .map((b) => clampClauseText(b, 360));
+    const mainBullets = allMain.slice(0, 5);
 
-    // Detect explicit markdown pipe tables ONLY (never practice Qs or colon examples)
+    // Detect explicit markdown pipe tables ONLY (never coerce Label: Description bullets into truncated tables!)
     const pipeLines = sec.bodyLines.filter((l) => l.includes('|') && !/^\s*\|?[-:\s|]+\|?\s*$/.test(l));
     let tableRows: string[][] | undefined;
     if (pipeLines.length >= 2) {
@@ -586,48 +723,68 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
           .filter(Boolean)
           .slice(0, 4),
       );
-    } else if (
-      !/example|practice|question|identify|exercise/i.test(sec.title) &&
-      mainBullets.length >= 3 &&
-      mainBullets.every((b) => {
-        const colon = b.indexOf(':');
-        return colon > 2 && colon < 28 && !b.includes('?');
-      })
-    ) {
-      tableRows = [
-        ['Term / Concept', 'Key Distinction'],
-        ...mainBullets.slice(0, 4).map((b) => {
-          const idxColon = b.indexOf(':');
-          return [
-            b.slice(0, idxColon).trim(),
-            clampClauseText(b.slice(idxColon + 1).trim(), 78),
-          ];
-        }),
-      ];
     }
 
-    // Detect quiz / question
+    // Detect MCQ quiz even when stem ends in ':' or '.' instead of '?'
     let quizQuestion: string | undefined;
     let quizOptions: string[] | undefined;
-    if (joined.includes('?') && sec.bodyLines.length >= 3) {
-      const qLine = sec.bodyLines.find((l) => l.includes('?'));
-      const optLines = sec.bodyLines.filter((l) => /^([A-D]|\d)[.)]\s+/.test(l)).map(cleanBullet);
-      if (qLine && optLines.length >= 2) {
-        quizQuestion = qLine;
-        quizOptions = optLines.slice(0, 4);
+    let inlineCorrectIdx = 0;
+    const optLineRegex = /^(?:\(?([A-D]|[1-4])[.)]\s+|\(([A-D])\)\s+)(.+)$/;
+    const rawOptLines = sec.bodyLines.filter((l) => optLineRegex.test(l.trim()));
+    if (rawOptLines.length >= 2) {
+      const firstOptIdx = sec.bodyLines.findIndex((l) => optLineRegex.test(l.trim()));
+      const stemLines = sec.bodyLines
+        .slice(0, Math.max(1, firstOptIdx))
+        .filter((l) => !/^answer[:\s]/i.test(l.trim()));
+      const stemText = stemLines.map(cleanBullet).join(' ').trim();
+      if (stemText.length >= 6) {
+        quizQuestion = stemText;
+        quizOptions = rawOptLines.slice(0, 4).map((l) => cleanBullet(l.trim()));
+        const inlineAns = sec.bodyLines.find((l) => /^(?:answer|ans)[:\s-]+([A-D])/i.test(l.trim()));
+        if (inlineAns) {
+          const letter = inlineAns.match(/([A-D])/i)?.[1]?.toUpperCase();
+          if (letter) {
+            const li = letter.charCodeAt(0) - 65;
+            if (li >= 0 && li < quizOptions.length) inlineCorrectIdx = li;
+          }
+        }
       }
     }
 
+    const workedProblem = !quizQuestion ? extractWorkedProblem(sec.title, rawBullets) : null;
+    const answerKeyItems = !quizQuestion && !workedProblem ? extractAnswerKeyEntries(sec.title, rawBullets) : null;
     const chartSpec =
       secSubject === 'data-interpretation' ||
       /\bchart\b|\bgraph\b|\bpie\b|\bradar\b|\bbar\b|\bline\b/i.test(`${sec.title} ${joined}`)
         ? extractChartDataFromText(sec.title, rawBullets, tableRows)
         : null;
-    const timelineEvents = extractTimelineEvents(rawBullets);
-    const formulaSpec = extractFormulaParts(rawBullets);
-    const comparisonSpec = extractComparisonPairs(sec.title, rawBullets);
+    const timelineEvents = !workedProblem && !quizQuestion ? extractTimelineEvents(rawBullets, sec.title) : null;
+    const formulaSpec = !workedProblem && !quizQuestion ? extractFormulaParts(rawBullets) : null;
+    const comparisonSpec = !quizQuestion && !tableRows ? extractComparisonPairs(sec.title, rawBullets) : null;
+    const keyValuePairs =
+      !quizQuestion && !workedProblem && !tableRows && !formulaSpec && !answerKeyItems
+        ? extractKeyValuePairs(mainBullets)
+        : null;
     const sentenceBreakdown =
-      secSubject === 'english' ? extractSentenceBreakdown(sec.title, rawBullets) : null;
+      secSubject === 'english' && !quizQuestion ? extractSentenceBreakdown(sec.title, rawBullets) : null;
+
+    let diagramUrl: string | undefined;
+    if (chartSpec) {
+      diagramUrl = buildDataChartSvgUrl(chartSpec);
+    } else if (!quizQuestion && !answerKeyItems && !tableRows) {
+      const diagId = selectDomainDiagramForSlide(sec.title, joined, secSubject);
+      if (diagId) {
+        diagramUrl = buildDomainDiagramDataUrl(diagId);
+      } else if (!workedProblem && !formulaSpec && !timelineEvents && !comparisonSpec) {
+        diagramUrl =
+          buildContentDiagramSvgUrl({
+            title: sec.title,
+            bullets: mainBullets,
+            subject: secSubject,
+            keyValuePairs: keyValuePairs ?? undefined,
+          }) ?? undefined;
+      }
+    }
 
     const intent = classifySlideIntent({
       title: sec.title,
@@ -639,6 +796,9 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       hasChart: Boolean(chartSpec),
       hasTimeline: Boolean(timelineEvents),
       hasFormula: Boolean(formulaSpec),
+      hasWorkedProblem: Boolean(workedProblem),
+      hasAnswerKey: Boolean(answerKeyItems),
+      hasVerifiedDiagram: Boolean(diagramUrl),
     });
 
     const layout = selectLayoutForSlide({
@@ -652,25 +812,19 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       hasChart: Boolean(chartSpec),
       hasTimeline: Boolean(timelineEvents),
       hasFormula: Boolean(formulaSpec),
+      hasWorkedProblem: Boolean(workedProblem),
+      hasAnswerKey: Boolean(answerKeyItems),
       hasComparison: Boolean(comparisonSpec),
       hasSentenceBreakdown: Boolean(sentenceBreakdown),
+      hasVerifiedDiagram: Boolean(diagramUrl),
+      hasKeyValues: Boolean(keyValuePairs),
       previousLayout,
       slideIndex: idx,
     });
     previousLayout = layout;
 
-    let diagramUrl: string | undefined;
-    if (chartSpec) {
-      diagramUrl = buildDataChartSvgUrl(chartSpec);
-    } else {
-      const diagId = selectDomainDiagramForSlide(sec.title, joined, secSubject);
-      if (diagId) {
-        diagramUrl = buildDomainDiagramDataUrl(diagId);
-      }
-    }
-
     let finalBullets = mainBullets.length > 0 ? mainBullets : [sec.title];
-    if (chartSpec && (mainBullets.length === 0 || pipeLines.length >= 2 && pipeLines.length >= sec.bodyLines.length * 0.6)) {
+    if (chartSpec && (mainBullets.length === 0 || (pipeLines.length >= 2 && pipeLines.length >= sec.bodyLines.length * 0.6))) {
       const derivedInsights: string[] = [];
       for (const s of chartSpec.series.slice(0, 2)) {
         let maxIdx = 0;
@@ -691,6 +845,30 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       finalBullets = derivedInsights.slice(0, 3);
     }
 
+    const semanticKind: SemanticBlockKind = quizQuestion
+      ? 'mcq'
+      : answerKeyItems
+        ? 'answer-key'
+        : workedProblem
+          ? 'worked-example'
+          : tableRows
+            ? 'table'
+            : timelineEvents
+              ? 'timeline'
+              : formulaSpec
+                ? 'formula'
+                : comparisonSpec
+                  ? 'comparison'
+                  : isTrapCollection
+                    ? 'warning-list'
+                    : keyValuePairs
+                      ? 'key-value-list'
+                      : intent === 'process'
+                        ? 'process-steps'
+                        : intent === 'definition'
+                          ? 'definition'
+                          : 'bullet-list';
+
     const highlightTerm = extractHighlightTerm(sec.title, finalBullets);
     const cleanedTip = tipLine?.replace(/^(?:tip|shortcut|trick|key takeaway|remember|note)[:\s-]*/i, '').trim();
     const narrationBullets =
@@ -704,7 +882,7 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       warningNote: warningLine?.replace(/^(?:warning|caution|important|trap|exception)[:\s-]*/i, ''),
       quizQuestion,
       quizOptions,
-      correctOptionIndex: 0,
+      correctOptionIndex: inlineCorrectIdx,
       index: idx + 1,
       total: rawSections.length + 2,
       style: options.narrationStyle,
@@ -717,14 +895,20 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
       layoutKind: layout,
       subject: secSubject,
       intent,
+      sectionGroup: sec.sectionGroup,
+      semanticKind,
       bullets: finalBullets,
+      keyValuePairs: keyValuePairs ?? undefined,
+      workedProblem: workedProblem ?? undefined,
+      answerKeyItems: answerKeyItems ?? undefined,
+      allWarnings: isTrapCollection ? warningLines : undefined,
       highlightTerm,
       marginNote: highlightTerm ? clampClauseText(highlightTerm, 26) : SUBJECT_PALETTES[secSubject].label,
       warningNote: warningLine,
       tableRows,
       quizQuestion,
       quizOptions,
-      correctOptionIndex: 0,
+      correctOptionIndex: inlineCorrectIdx,
       keyTakeaway: cleanedTip,
       illustrationId: suggestIllustrationId(`${sec.title} ${joined}`, secSubject),
       diagramUrl,
@@ -738,10 +922,22 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
     });
   });
 
-  // Final Structured Multi-Card Summary Slide
-  const recapBullets = slides
-    .slice(1, 5)
-    .map((s) => `${s.title.replace(/\s*\(\d+\/\d+\)$/, '')}: ${clampClauseText(s.bullets[0] ?? '', 92)}`);
+  // Resolve answers & explanations from Answer Key slides back onto quiz slides
+  resolveDeckAnswerKeys(slides);
+
+  // Final Structured Multi-Card Summary Slide sampled evenly across the whole lecture
+  const contentSlides = slides
+    .slice(1)
+    .filter((s) => s.layoutKind !== 'quiz-circle' && s.layoutKind !== 'quiz' && s.semanticKind !== 'answer-key');
+  const samplePool = contentSlides.length > 0 ? contentSlides : slides.slice(1);
+  const pickedIndices =
+    samplePool.length <= 4
+      ? samplePool.map((_, i) => i)
+      : [0, Math.floor(samplePool.length * 0.33), Math.floor(samplePool.length * 0.66), samplePool.length - 1];
+  const uniqueSampled = Array.from(new Set(pickedIndices)).map((i) => samplePool[i]);
+  const recapBullets = uniqueSampled.map(
+    (s) => `${s.title.replace(/\s*\(\d+\/\d+\)$/, '')}: ${clampClauseText(s.bullets[0] ?? '', 110)}`,
+  );
   const recapScript = buildTeacherNarration({
     title: 'Key Takeaways & Revision Recap',
     bullets: recapBullets.length > 0 ? recapBullets : ['Review the highlighted points and practice with examples'],
@@ -757,8 +953,9 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
     layoutKind: 'summary',
     subject: deckSubject,
     intent: 'summary',
+    semanticKind: 'summary',
     bullets: recapBullets.length > 0 ? recapBullets : ['Remember the core concepts', 'Review highlighted terms'],
-    keyTakeaway: 'Review key cards & practice quiz items!',
+    keyTakeaway: 'Review key concepts, formulas & solved PYQ patterns!',
     marginNote: 'Exam Focus!',
     illustrationId: 'ill_check',
     narrationScript: recapScript,
@@ -766,17 +963,29 @@ export function generateSlidesOfflineHeuristic(options: TextToSlidesOptions): Ge
   });
 
   if (options.includeOutroCta !== false) {
-    slides.push(
-      buildOutroCtaSlide({
-        deckTitle,
-        subject: deckSubject,
-        language: options.language,
-        narrationStyle: options.narrationStyle,
-        speakingSpeed: options.speakingSpeed,
-        channelName,
-      }),
-    );
+    const outro = buildOutroCtaSlide({
+      deckTitle,
+      subject: deckSubject,
+      language: options.language,
+      narrationStyle: options.narrationStyle,
+      speakingSpeed: options.speakingSpeed,
+      channelName,
+    });
+    if (trailingThankYouSection) {
+      outro.title = trailingThankYouSection.title;
+      const customLines = trailingThankYouSection.bodyLines.map(cleanBullet).filter(Boolean);
+      if (customLines.length > 0) {
+        outro.narrationScript = customLines.join(' ');
+        outro.estimatedSeconds = estimateSpeechSeconds(outro.narrationScript, options.speakingSpeed);
+      }
+    }
+    slides.push(outro);
   }
+
+  slides.forEach((s, idx) => {
+    s.slideNumber = idx + 1;
+    s.totalSlides = slides.length;
+  });
 
   return {
     deckTitle,
@@ -802,11 +1011,26 @@ export async function generateSlidesWithGemini(options: TextToSlidesOptions): Pr
   const ai = new GoogleGenAI({ apiKey });
   const warnings: string[] = [];
 
-  // Split huge chapters into ~12,000 char chunks so multi-hour lecture sources don't exceed output limits
+  // Split huge chapters on heading boundaries near ~12,000 chars so sections/tables never get sliced mid-line
   const chunkSize = 12000;
   const textChunks: string[] = [];
-  for (let i = 0; i < cleaned.length; i += chunkSize) {
-    textChunks.push(cleaned.slice(i, i + chunkSize));
+  let cursor = 0;
+  while (cursor < cleaned.length) {
+    if (cursor + chunkSize >= cleaned.length) {
+      textChunks.push(cleaned.slice(cursor));
+      break;
+    }
+    const windowEnd = cursor + chunkSize;
+    const splitPos = cleaned.lastIndexOf('\n## ', windowEnd);
+    const fallbackPos = cleaned.lastIndexOf('\n\n', windowEnd);
+    const cut =
+      splitPos > cursor + chunkSize * 0.45
+        ? splitPos
+        : fallbackPos > cursor + chunkSize * 0.45
+          ? fallbackPos
+          : windowEnd;
+    textChunks.push(cleaned.slice(cursor, cut).trim());
+    cursor = cut;
   }
 
   const languageLabel =
@@ -975,10 +1199,19 @@ ${textChunks[cIdx]}
       let diagramUrl: string | undefined;
       if (chartSpec) {
         diagramUrl = buildDataChartSvgUrl(chartSpec);
-      } else {
+      } else if (!s.quizQuestion && !s.tableRows?.length) {
         const diagId = selectDomainDiagramForSlide(slideTitle, joined, secSubject);
         if (diagId) {
           diagramUrl = buildDomainDiagramDataUrl(diagId);
+        } else {
+          const kv = extractKeyValuePairs(bullets);
+          diagramUrl =
+            buildContentDiagramSvgUrl({
+              title: slideTitle,
+              bullets,
+              subject: secSubject,
+              keyValuePairs: kv ?? undefined,
+            }) ?? undefined;
         }
       }
 
@@ -1065,6 +1298,11 @@ ${textChunks[cIdx]}
       }),
     );
   }
+
+  allSlides.forEach((s, idx) => {
+    s.slideNumber = idx + 1;
+    s.totalSlides = allSlides.length;
+  });
 
   return {
     deckTitle: resolvedDeckTitle || 'AI Study Presentation',

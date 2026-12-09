@@ -40,6 +40,61 @@ export const SUBJECT_PALETTES: Record<SubjectDomain, SubjectPalette> = {
     badgeText: '#115E59',
     recommendedPaper: 'spiral-dotgrid',
   },
+  mathematics: {
+    domain: 'mathematics',
+    label: 'Mathematics',
+    primary: '#4F46E5',
+    secondary: '#0284C7',
+    highlight: '#E0E7FF',
+    cardTint: '#EEF2FF',
+    badgeBg: '#E0E7FF',
+    badgeText: '#312E81',
+    recommendedPaper: 'spiral-dotgrid',
+  },
+  science: {
+    domain: 'science',
+    label: 'Science & Tech',
+    primary: '#047857',
+    secondary: '#0284C7',
+    highlight: '#D1FAE5',
+    cardTint: '#ECFDF5',
+    badgeBg: '#D1FAE5',
+    badgeText: '#065F46',
+    recommendedPaper: 'spiral-dotgrid',
+  },
+  history: {
+    domain: 'history',
+    label: 'History & Heritage',
+    primary: '#9A3412',
+    secondary: '#B45309',
+    highlight: '#FFEDD5',
+    cardTint: '#FFF7ED',
+    badgeBg: '#FED7AA',
+    badgeText: '#7C2D12',
+    recommendedPaper: 'study-spread',
+  },
+  geography: {
+    domain: 'geography',
+    label: 'Geography',
+    primary: '#0369A1',
+    secondary: '#15803D',
+    highlight: '#E0F2FE',
+    cardTint: '#F0F9FF',
+    badgeBg: '#BAE6FD',
+    badgeText: '#0C4A6E',
+    recommendedPaper: 'study-spread',
+  },
+  economics: {
+    domain: 'economics',
+    label: 'Economics',
+    primary: '#1D4ED8',
+    secondary: '#059669',
+    highlight: '#DBEAFE',
+    cardTint: '#EFF6FF',
+    badgeBg: '#DBEAFE',
+    badgeText: '#1E3A8A',
+    recommendedPaper: 'clean',
+  },
   reasoning: {
     domain: 'reasoning',
     label: 'Reasoning',
@@ -108,6 +163,44 @@ const SUBJECT_KEYWORDS: Record<Exclude<SubjectDomain, 'general'>, string[]> = {
     'virus', 'worm', 'trojan', 'phishing', 'ransomware', 'malware', 'hacking', 'encryption',
     'algorithm', 'data structure', 'stack', 'queue', 'linked list', 'binary tree', 'database',
     'sql', 'dbms', 'operating system', 'deadlock', 'paging', 'compiler', 'automata', 'dfa',
+    'computer networks', 'ip address', 'ipv4', 'ipv6', 'subnet', 'cidr', 'mac address',
+    'ethernet', 'csma', 'aloha', 'sliding window', 'arp', 'icmp', 'dhcp', 'dns', 'smtp',
+    'imap', 'pop3', 'udp', 'bgp', 'ospf', 'rip', 'congestion control', 'bandwidth', 'shannon',
+    'nyquist', 'manchester', 'multiplexing', 'packet switching', 'circuit switching', 'rsa',
+    'cryptography', 'digital signature', 'ipsec', 'tls', 'sdn', 'iot', 'mqtt', 'coap',
+  ],
+  mathematics: [
+    'calculus', 'derivative', 'integral', 'differentiation', 'integration', 'matrix', 'matrices',
+    'determinant', 'eigenvalue', 'eigenvector', 'trigonometry', 'sine', 'cosine', 'tangent',
+    'logarithm', 'polynomial', 'theorem', 'pythagoras', 'geometry', 'coordinate geometry',
+    'parabola', 'ellipse', 'hyperbola', 'vector', 'differential equation', 'linear algebra',
+    'set theory', 'function', 'domain and range', 'limit', 'continuity', 'complex number',
+  ],
+  science: [
+    'photosynthesis', 'chlorophyll', 'chloroplast', 'mitochondria', 'respiration', 'cell',
+    'dna', 'rna', 'genetics', 'evolution', 'enzyme', 'nervous system', 'ecosystem',
+    'newton', 'kinematics', 'momentum', 'thermodynamics', 'entropy', 'optics', 'refraction',
+    'reflection', 'electricity', 'ohm', 'magnetism', 'electromagnetic', 'quantum', 'atom',
+    'electron', 'proton', 'neutron', 'periodic table', 'chemical reaction', 'acid', 'base',
+    'ph scale', 'covalent', 'ionic', 'oxidation', 'reduction', 'biology', 'physics', 'chemistry',
+  ],
+  history: [
+    'french revolution', 'industrial revolution', 'world war', 'cold war', 'renaissance',
+    'civilization', 'mesopotamia', 'egyptian', 'roman empire', 'ottoman', 'medieval',
+    'modern history', 'ancient history', 'empire', 'treaty of versailles', 'revolt',
+    'colonialism', 'reformation', 'dynasty', 'chronology', 'bc', 'bce', 'ce',
+  ],
+  geography: [
+    'plate tectonics', 'earthquake', 'volcano', 'latitude', 'longitude', 'equator', 'tropic',
+    'atmosphere', 'troposphere', 'stratosphere', 'monsoon', 'climate zone', 'biome',
+    'watershed', 'glacier', 'erosion', 'ocean current', 'el nino', 'la nina', 'soil profile',
+    'topography', 'river basin', 'mountain range', 'continental drift', 'lithosphere',
+  ],
+  economics: [
+    'microeconomics', 'macroeconomics', 'demand and supply', 'law of demand', 'elasticity',
+    'marginal utility', 'gdp', 'gnp', 'inflation', 'deflation', 'monetary policy', 'fiscal policy',
+    'central bank', 'repo rate', 'interest rate', 'unemployment', 'phillips curve', 'keynesian',
+    'oligopoly', 'monopoly', 'perfect competition', 'balance of payments', 'exchange rate',
   ],
   reasoning: [
     'seating arrangement', 'circular seating', 'linear arrangement', 'facing north', 'facing south',
@@ -144,12 +237,13 @@ const SUBJECT_KEYWORDS: Record<Exclude<SubjectDomain, 'general'>, string[]> = {
     'age-based', 'present age', 'formula:', 'find x', 'solve:',
   ],
   'general-awareness': [
-    'indian history', 'indian geography', 'economics', 'general science', 'environment',
+    'indian history', 'indian geography', 'general science', 'environment',
     'current affairs', 'neighbouring countries', 'general polity', 'indian constitution',
     'fundamental rights', 'dpsp', 'parliament', 'lok sabha', 'rajya sabha', 'supreme court',
-    'president', 'prime minister', 'article', 'amendment', 'rbi', 'fiscal policy', 'gdp',
-    'inflation', 'himalaya', 'monsoon', 'ganga', 'brahmaputra', 'photosynthesis', 'treaty',
-    'dynasty', 'independence', 'budget', 'scheme', 'sanctuary', 'climate',
+    'president', 'prime minister', 'article', 'amendment', 'rbi', 'fiscal policy',
+    'himalaya', 'ganga', 'brahmaputra', 'treaty', 'indian national congress',
+    'non-cooperation', 'civil disobedience', 'quit india', 'independence', 'budget', 'scheme',
+    'sanctuary', 'constituent assembly',
   ],
 };
 
@@ -157,6 +251,11 @@ export function classifySubjectDomain(text: string): SubjectDomain {
   const lower = text.toLowerCase();
   const scores: Record<Exclude<SubjectDomain, 'general'>, number> = {
     'computer-science': 0,
+    mathematics: 0,
+    science: 0,
+    history: 0,
+    geography: 0,
+    economics: 0,
     reasoning: 0,
     english: 0,
     'data-interpretation': 0,
@@ -204,18 +303,35 @@ export function classifySlideIntent(params: {
   hasChart?: boolean;
   hasTimeline?: boolean;
   hasFormula?: boolean;
+  hasWorkedProblem?: boolean;
+  hasAnswerKey?: boolean;
+  hasVerifiedDiagram?: boolean;
 }): SlideIntent {
-  const { title, bodyText, bullets, subject, hasQuiz, hasTable, hasChart, hasTimeline, hasFormula } =
-    params;
+  const {
+    title,
+    bodyText,
+    bullets,
+    subject,
+    hasQuiz,
+    hasTable,
+    hasChart,
+    hasTimeline,
+    hasFormula,
+    hasWorkedProblem,
+    hasAnswerKey,
+    hasVerifiedDiagram,
+  } = params;
   const combined = `${title} ${bodyText}`.toLowerCase();
 
   if (hasQuiz) return 'quiz';
-  if (!hasTable && /^(?:summary|conclusion|quick revision|recap|takeaways?)\b/i.test(title.trim())) {
+  if (hasAnswerKey) return 'summary';
+  if (!hasTable && /^(?:summary|conclusion|quick revision|recap|takeaways?|thank you)\b/i.test(title.trim())) {
     return 'summary';
   }
+  if (hasWorkedProblem) return 'example';
   if (hasChart) return 'diagram-explanation';
   if (hasTimeline) return 'process';
-  if (hasFormula || /\bformula\b|equation|theorem|=/.test(combined) && /[=×÷+\-*/^]/.test(bodyText)) {
+  if (hasFormula || (/\bformula\b|equation|theorem/i.test(combined) && /[=×÷+\-*/^]/.test(bodyText) && !/\banswer\s*:/i.test(bodyText))) {
     return 'formula';
   }
   if (
@@ -227,9 +343,9 @@ export function classifySlideIntent(params: {
   }
   if (
     /^(?:step\s*1|steps|process|how .* works|workflow|stages?|cycle|procedure|execution cycle)\b/i.test(
-      combined,
+      title.trim(),
     ) ||
-    bullets.filter((b) => /^(?:step\s*\d+|phase\s*\d+|stage\s*\d+|\d+[.)])/i.test(b)).length >= 2
+    bullets.filter((b) => /^(?:step\s*\d+|phase\s*\d+|stage\s*\d+)\b/i.test(b)).length >= 2
   ) {
     return 'process';
   }
@@ -238,17 +354,17 @@ export function classifySlideIntent(params: {
     return 'example';
   }
   if (
+    hasVerifiedDiagram ||
     subject === 'reasoning' ||
-    subject === 'computer-science' ||
-    /\barchitecture\b|\bdiagram\b|\bhierarchy\b|\bvenn\b|\bseating\b|\bblood relation\b|\bcompass\b|\bflowchart\b|\bstructure\b/i.test(
+    /\barchitecture\b|\bdiagram\b|\bhierarchy\b|\bvenn\b|\bseating\b|\bblood relation\b|\bcompass\b|\bflowchart\b|\btopology\b|\bstack\b|\bhandshake\b/i.test(
       combined,
     )
   ) {
     return 'diagram-explanation';
   }
   if (
-    /\b(?:is defined as|is a |means |refers to |are words that)\b/i.test(bodyText) &&
-    bullets.length <= 3
+    /\b(?:is defined as|is a |means |refers to |are words that|definition:)\b/i.test(bodyText) &&
+    bullets.length <= 4
   ) {
     return 'definition';
   }
@@ -328,12 +444,32 @@ export interface ExtractedTimelineEvent {
   label: string;
 }
 
-export function extractTimelineEvents(rawLines: string[]): ExtractedTimelineEvent[] | null {
+export function extractTimelineEvents(rawLines: string[], contextTitle = ''): ExtractedTimelineEvent[] | null {
+  const combinedCtx = `${contextTitle} ${rawLines.join(' ')}`.toLowerCase();
+  // Never treat numerical calculations, byte counts, ports, IPs, or formulas as historical timelines
+  if (
+    /\b(?:numerical|bytes?|bits?|kbps|mbps|gbps|baud|hz|khz|mhz|ghz|hosts?|subnet|cidr|ipv[46]|port\s+\d+|seq\s*=|ack\s*=|isn\s*=|mtu|formula|solution|answer)\b/i.test(
+      combinedCtx,
+    ) &&
+    !/\b(?:history|chronolog|timeline|era|dynasty|century|independence|war|treaty|movement|bc|bce|ad|ce)\b/i.test(contextTitle)
+  ) {
+    return null;
+  }
+
   const events: ExtractedTimelineEvent[] = [];
   for (const line of rawLines) {
-    const m = line.match(/(?:^|\b)((?:1[0-9]{3}|20[0-9]{2}|[0-9]+\s*(?:BC|AD|BCE|CE)))\b[:\s\-–]*(.{4,90})/i);
+    const trimmed = line.replace(/^[-•*]\s*/, '').trim();
+    // Require year/era at line start OR explicit BC/AD/BCE/CE suffix, and exclude technical units
+    const m = trimmed.match(
+      /^((?:1[0-9]{3}|20[0-2][0-9])(?:\s*[-–]\s*(?:1[0-9]{3}|20[0-2][0-9]))?|[0-9]{1,4}\s*(?:BC|AD|BCE|CE))\s*[:\-–]\s*(.{4,120})/i,
+    );
     if (m) {
-      events.push({ year: m[1].trim(), label: m[2].replace(/^[-•\s:–]+/, '').trim() });
+      const yearToken = m[1].trim();
+      const after = m[2].trim();
+      if (/^(?:bytes?|bits?|ms|us|ns|hz|khz|mhz|ghz|kbps|mbps|hosts?|x\s*\d)/i.test(after)) {
+        continue;
+      }
+      events.push({ year: yearToken, label: after.replace(/^[-•\s:–]+/, '').trim() });
     }
   }
   return events.length >= 2 ? events.slice(0, 5) : null;
@@ -341,34 +477,145 @@ export function extractTimelineEvents(rawLines: string[]): ExtractedTimelineEven
 
 export interface ExtractedFormulaSpec {
   expression: string;
+  secondaryExpression?: string;
   variables: Array<{ symbol: string; meaning: string }>;
+  notes?: string[];
   shortcut?: string;
 }
 
 export function extractFormulaParts(rawLines: string[]): ExtractedFormulaSpec | null {
-  let expression: string | undefined;
+  const expressions: string[] = [];
   const variables: Array<{ symbol: string; meaning: string }> = [];
+  const notes: string[] = [];
   let shortcut: string | undefined;
 
   for (const line of rawLines) {
     const clean = line.replace(/^[-•*]\s*/, '').trim();
-    if (/^(?:shortcut|trick|tip)[:\s-]/i.test(clean)) {
-      shortcut = clean.replace(/^(?:shortcut|trick|tip)[:\s-]*/i, '').trim();
+    if (/^(?:shortcut|trick|tip|remember|trap|warning)[:\s-]/i.test(clean)) {
+      shortcut = clean.replace(/^(?:shortcut|trick|tip|remember|trap|warning)[:\s-]*/i, '').trim();
       continue;
     }
-    const fMatch = clean.match(/^(?:formula[:\s-]*)?([A-Za-z0-9_%()\s]+\s*=\s*.+)$/i);
-    if (!expression && fMatch && fMatch[1].length <= 68 && /[=×÷+\-*/^%]/.test(fMatch[1])) {
-      expression = fMatch[1].trim();
+    if (/^(?:example|problem|solution|answer|question)[:\s-]/i.test(clean)) {
       continue;
     }
-    const varMatch = clean.match(/^(?:where\s+)?([A-Za-z]{1,4})\s*(?:=|:|denotes|represents)\s+(.{3,50})/i);
+    // Extract formula clause before trailing ", assuming..." or ", where..."
+    const strippedPrefix = clean.replace(/^(?:formula|equation|nyquist|shannon)\s*[:\-]\s*/i, '').trim();
+    const fMatch = strippedPrefix.match(/^([^=]{2,42}\s*=\s*[^;]{2,95})$/i);
+    if (fMatch && /[=×÷+\-*/^%]/.test(fMatch[1])) {
+      let expr = fMatch[1].trim();
+      const whereSplit = expr.split(/,\s*(?:where|assuming|for)\s+/i);
+      if (whereSplit.length > 1) {
+        expr = whereSplit[0].trim();
+        const tail = whereSplit.slice(1).join(', ').replace(/\.$/, '').trim();
+        if (tail.length >= 4 && tail.length <= 80) {
+          notes.push(tail);
+        }
+      }
+      if (expr.length <= 92) {
+        expressions.push(expr);
+        continue;
+      }
+    }
+    const varMatch = clean.match(/^(?:where\s+)?([A-Za-z][A-Za-z0-9_]{0,4})\s*(?:=|:|denotes|represents)\s+(.{3,65})/i);
     if (varMatch) {
       variables.push({ symbol: varMatch[1].trim(), meaning: varMatch[2].trim() });
     }
   }
 
-  if (!expression) return null;
-  return { expression, variables: variables.slice(0, 4), shortcut };
+  if (expressions.length === 0) return null;
+  return {
+    expression: expressions[0],
+    secondaryExpression: expressions[1],
+    variables: variables.slice(0, 4),
+    notes: notes.length > 0 ? notes.slice(0, 3) : undefined,
+    shortcut,
+  };
+}
+
+export interface ExtractedWorkedProblem {
+  formula?: string;
+  problem: string;
+  steps: string[];
+  answer: string;
+}
+
+export function extractWorkedProblem(title: string, rawLines: string[]): ExtractedWorkedProblem | null {
+  let formula: string | undefined;
+  let problem: string | undefined;
+  const steps: string[] = [];
+  let answer: string | undefined;
+
+  for (const line of rawLines) {
+    const clean = line.replace(/^[-•*]\s*/, '').trim();
+    if (/^formula[:\s-]/i.test(clean)) {
+      formula = clean.replace(/^formula[:\s-]*/i, '').trim();
+    } else if (/^(?:example|problem|question|given)[:\s-]/i.test(clean)) {
+      problem = clean.replace(/^(?:example|problem|question|given)[:\s-]*/i, '').trim();
+    } else if (/^solution[:\s-]/i.test(clean)) {
+      const solBody = clean.replace(/^solution[:\s-]*/i, '').trim();
+      const subSteps = solBody
+        .split(/(?<=\.)\s+(?=[A-Z0-9])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      steps.push(...(subSteps.length > 0 ? subSteps : [solBody]));
+    } else if (/^(?:answer|result|final answer)[:\s-]/i.test(clean)) {
+      answer = clean.replace(/^(?:answer|result|final answer)[:\s-]*/i, '').trim();
+    }
+  }
+
+  if (problem && (steps.length > 0 || answer)) {
+    return {
+      formula,
+      problem,
+      steps: steps.length > 0 ? steps : [answer || title],
+      answer: answer || steps[steps.length - 1] || title,
+    };
+  }
+  return null;
+}
+
+export interface ExtractedKeyValue {
+  term: string;
+  detail: string;
+}
+
+export function extractKeyValuePairs(bullets: string[]): ExtractedKeyValue[] | null {
+  const pairs: ExtractedKeyValue[] = [];
+  for (const b of bullets) {
+    const m = b.match(/^([^:]{2,42}):\s+(.+)$/);
+    if (m) {
+      pairs.push({ term: m[1].trim(), detail: m[2].trim() });
+    }
+  }
+  return pairs.length >= 2 && pairs.length >= Math.ceil(bullets.length * 0.65) ? pairs : null;
+}
+
+export interface ExtractedAnswerKeyItem {
+  label: string;
+  answerLetter?: string;
+  explanation: string;
+}
+
+export function extractAnswerKeyEntries(title: string, rawLines: string[]): ExtractedAnswerKeyItem[] | null {
+  if (!/\banswer\s*key\b|\banswers?\b|\bsolutions?\b/i.test(title) &&
+      rawLines.filter((l) => /\bQ(?:uestion)?\s*\d+\s*Answer\b/i.test(l)).length < 2) {
+    return null;
+  }
+  const items: ExtractedAnswerKeyItem[] = [];
+  for (const line of rawLines) {
+    const clean = line.replace(/^[-•*]\s*/, '').trim();
+    const m = clean.match(/^((?:Expected|Practice)?\s*Q(?:uestion)?\s*\d+)\s*(?:Answer|Ans)?\s*[:\-]\s*(.+)$/i);
+    if (m) {
+      const rest = m[2].trim();
+      const letterMatch = rest.match(/^([A-D])\b/i);
+      items.push({
+        label: m[1].trim(),
+        answerLetter: letterMatch ? letterMatch[1].toUpperCase() : undefined,
+        explanation: rest,
+      });
+    }
+  }
+  return items.length >= 1 ? items : null;
 }
 
 export interface ExtractedComparisonSpec {
@@ -480,8 +727,12 @@ export function selectLayoutForSlide(params: {
   hasChart: boolean;
   hasTimeline: boolean;
   hasFormula: boolean;
+  hasWorkedProblem?: boolean;
+  hasAnswerKey?: boolean;
   hasComparison: boolean;
   hasSentenceBreakdown: boolean;
+  hasVerifiedDiagram?: boolean;
+  hasKeyValues?: boolean;
   previousLayout?: SlideLayoutKind;
   slideIndex: number;
 }): SlideLayoutKind {
@@ -496,8 +747,12 @@ export function selectLayoutForSlide(params: {
     hasChart,
     hasTimeline,
     hasFormula,
+    hasWorkedProblem,
+    hasAnswerKey,
     hasComparison,
     hasSentenceBreakdown,
+    hasVerifiedDiagram,
+    hasKeyValues,
     previousLayout,
     slideIndex,
   } = params;
@@ -505,6 +760,8 @@ export function selectLayoutForSlide(params: {
   const combined = `${title} ${bodyText}`.toLowerCase();
 
   if (intent === 'quiz' || hasQuiz) return 'quiz-circle';
+  if (hasAnswerKey) return 'qa-card';
+  if (hasWorkedProblem) return 'worked-example';
   if (hasChart) return 'chart-insight';
   if (hasTimeline) return 'timeline-track';
   if (hasFormula) return 'formula-board';
@@ -524,16 +781,26 @@ export function selectLayoutForSlide(params: {
   ) {
     return 'grid-puzzle';
   }
+  if (/\btraps?\b|\bmisconceptions?\b|\bpitfalls?\b|\bmistakes?\b/i.test(title)) {
+    return 'explanation';
+  }
   if (intent === 'process') return 'steps-flow';
   if (intent === 'definition') return 'definition';
   if (intent === 'example') return 'worked-example';
-  if (intent === 'diagram-explanation') return 'diagram-focal';
+  if (intent === 'diagram-explanation' && hasVerifiedDiagram) return 'diagram-focal';
 
-  // Anti-repetition rotation among rich layouts
-  const pool: SlideLayoutKind[] =
-    bullets.length >= 3
-      ? ['diagram-focal', 'steps-flow', 'two-column-sketch', 'definition', 'mind-map']
-      : ['definition', 'diagram-focal', 'two-column-sketch'];
+  if (hasKeyValues && !hasVerifiedDiagram) {
+    return slideIndex % 2 === 0 ? 'two-column-sketch' : 'explanation';
+  }
+
+  // Anti-repetition rotation among rich layouts (never forces non-step bullets into steps-flow!)
+  const pool: SlideLayoutKind[] = hasVerifiedDiagram
+    ? ['diagram-focal', 'two-column-sketch', 'explanation', 'mind-map']
+    : bullets.length >= 4
+      ? ['two-column-sketch', 'explanation', 'mind-map']
+      : bullets.length >= 3
+        ? ['two-column-sketch', 'explanation', 'definition', 'mind-map']
+        : ['definition', 'explanation', 'two-column-sketch'];
   let chosen = pool[slideIndex % pool.length];
   if (chosen === previousLayout) {
     chosen = pool[(slideIndex + 1) % pool.length];

@@ -532,8 +532,13 @@ export const McqCreatorModal: React.FC<McqCreatorModalProps> = ({ open, onClose 
                       className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs"
                     >
                       <option value="auto">Auto Subject Visuals</option>
-                      <option value="reasoning">Reasoning</option>
                       <option value="computer-science">Computer Science</option>
+                      <option value="mathematics">Mathematics</option>
+                      <option value="science">Science &amp; Tech</option>
+                      <option value="history">History</option>
+                      <option value="geography">Geography</option>
+                      <option value="economics">Economics</option>
+                      <option value="reasoning">Reasoning</option>
                       <option value="english">English</option>
                       <option value="data-interpretation">Data Interpretation</option>
                       <option value="quantitative">Quantitative Aptitude</option>

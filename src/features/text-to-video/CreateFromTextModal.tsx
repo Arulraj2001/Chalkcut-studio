@@ -167,13 +167,25 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
     if (step !== 'review' || !deckPlan || deckPlan.slides.length === 0) {
       return null;
     }
-    const previewProject = buildProjectFromDeckPlan({
+    const basePreviewProject = buildProjectFromDeckPlan({
       plan: deckPlan,
       aspectRatio,
       fps,
       language,
       interSlidePauseSec: interSlidePause,
     });
+    const previewProject: Project = {
+      ...basePreviewProject,
+      settings: {
+        ...basePreviewProject.settings,
+        captions: {
+          enabled: includeCaptions,
+          style: captionStyle,
+          position: 'bottom',
+          fontSize: 'md',
+        },
+      },
+    };
     const report = checkProjectSlideQuality(previewProject);
     const issuesByIndex = new Map<number, SlideQualityIssue[]>();
     for (const issue of report.issues) {
@@ -668,11 +680,16 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     >
                       <option value="auto">Auto-Detect Subject</option>
                       <option value="computer-science">Computer Science & IT</option>
+                      <option value="mathematics">Mathematics</option>
+                      <option value="science">Science (Physics, Chem, Bio)</option>
+                      <option value="history">History & Heritage</option>
+                      <option value="geography">Geography</option>
+                      <option value="economics">Economics</option>
                       <option value="reasoning">Logical Reasoning & Puzzles</option>
                       <option value="english">English Language & Grammar</option>
                       <option value="data-interpretation">Data Analysis & Interpretation</option>
                       <option value="quantitative">Quantitative Aptitude & Maths</option>
-                      <option value="general-awareness">General Awareness, History & Polity</option>
+                      <option value="general-awareness">General Awareness & Polity</option>
                     </select>
                   </div>
 

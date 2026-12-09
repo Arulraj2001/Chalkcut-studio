@@ -59,7 +59,7 @@ export interface FastRenderPlan {
   compressionRatio: number;
 }
 
-const MAX_STATIC_SLICE_SEC = 1.5;
+const MAX_STATIC_SLICE_SEC = 0.5;
 const FALLBACK_TRACK_Z_ORDER: Record<string, number> = { V1: 10, V2: 20, V3: 30, V4: 40 };
 
 function isClipDynamicAtTime(clip: Clip, t: number, dt: number): boolean {
@@ -322,6 +322,21 @@ function drawBackdropToCanvas(
       );
       ctx.stroke();
     }
+
+    if (scene?.marginNote) {
+      ctx.save();
+      const noteX = width * 0.102;
+      const noteY = height * 0.5;
+      ctx.translate(noteX, noteY);
+      ctx.rotate(-Math.PI / 2);
+      const fontSize = Math.max(16, Math.round(Math.min(width, height) * 0.025));
+      ctx.font = `600 ${fontSize}px "Patrick Hand", "Kalam", cursive`;
+      ctx.fillStyle = '#1D4ED8';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(scene.marginNote, 0, 0, height * 0.64);
+      ctx.restore();
+    }
   }
 }
 
@@ -429,7 +444,7 @@ export function drawProjectFrameToCanvas(params: {
       };
 
   const blitSceneBackdrop = (targetScene: Scene | undefined, alpha: number) => {
-    const cacheKey = `${targetScene?.paperTheme ?? 'clean'}|${targetScene?.backgroundColor ?? project.settings.backgroundColor}|${targetScene?.backgroundAccent ?? ''}|${width}x${height}`;
+    const cacheKey = `${targetScene?.paperTheme ?? 'clean'}|${targetScene?.backgroundColor ?? project.settings.backgroundColor}|${targetScene?.backgroundAccent ?? ''}|${targetScene?.marginNote ?? ''}|${width}x${height}`;
     let bd = backdropCache.get(cacheKey);
     if (!bd && typeof document !== 'undefined') {
       bd = document.createElement('canvas');
@@ -681,7 +696,8 @@ export function drawProjectFrameToCanvas(params: {
           ctx.font = `800 ${Math.max(12, Math.round(bh * (sk.kind === 'cta-pill' ? 0.34 : 0.42)))}px "Plus Jakarta Sans", sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(sk.sketchMeta.badgeText, 0, 0, bw * 0.9);
+          const pillLabel = sk.kind === 'badge-pill' ? sk.sketchMeta.badgeText.toUpperCase() : sk.sketchMeta.badgeText;
+          ctx.fillText(pillLabel, 0, 0, bw * 0.9);
         }
       } else if (sk.kind === 'timeline-axis') {
         const accent = sk.sketchMeta?.accentColor || sk.stroke || '#9A3412';
@@ -722,6 +738,51 @@ export function drawProjectFrameToCanvas(params: {
           ctx.textBaseline = 'middle';
           ctx.fillText(ev.year, x, pillY + 14 * sy, 86 * sx);
         });
+      } else if (sk.kind === 'callout-banner' || sk.kind === 'before-after-card') {
+        const variant = sk.sketchMeta?.cardVariant ?? 'default';
+        const palette =
+          variant === 'warning' || variant === 'incorrect'
+            ? { bg: '#FEF2F2', border: '#DC2626', tagBg: '#DC2626' }
+            : variant === 'correct'
+              ? { bg: '#F0FDF4', border: '#16A34A', tagBg: '#16A34A' }
+              : variant === 'shortcut'
+                ? { bg: '#FEFCE8', border: '#D97706', tagBg: '#D97706' }
+                : {
+                    bg: sk.fill && sk.fill !== 'transparent' ? sk.fill : '#EFF6FF',
+                    border: sk.stroke || '#2563EB',
+                    tagBg: sk.stroke || '#2563EB',
+                  };
+        const rx = Math.min(14 * sx, (sk.borderRadius || 14) * sx);
+        ctx.beginPath();
+        ctx.roundRect(-bw / 2, -bh / 2, bw, bh, rx);
+        ctx.fillStyle = palette.bg;
+        ctx.fill();
+        ctx.strokeStyle = palette.border;
+        ctx.lineWidth = Math.max(2.5, 3 * sx);
+        ctx.stroke();
+
+        if (sk.kind === 'callout-banner') {
+          ctx.fillStyle = palette.border;
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2, -bh / 2, Math.max(8, 12 * sx), bh, [rx, 0, 0, rx]);
+          ctx.fill();
+        }
+
+        if (sk.sketchMeta?.cardTitle) {
+          const tagTitle = sk.sketchMeta.cardTitle.toUpperCase();
+          const tagFs = Math.min(Math.round(18 * sy), Math.max(12, Math.round(bh * 0.095)));
+          ctx.font = `800 ${tagFs}px "Plus Jakarta Sans", sans-serif`;
+          const tagW = Math.min(bw - 32 * sx, ctx.measureText(tagTitle).width + 26 * sx);
+          const tagH = Math.max(22 * sy, tagFs + 10 * sy);
+          ctx.fillStyle = palette.tagBg;
+          ctx.beginPath();
+          ctx.roundRect(-bw / 2 + 16 * sx, -bh / 2 - tagH / 2, tagW, tagH, tagH / 2);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tagTitle, -bw / 2 + 16 * sx + tagW / 2, -bh / 2, tagW - 14 * sx);
+        }
       } else {
         const rx = Math.min(20 * sx, (sk.borderRadius || 12) * sx);
         ctx.beginPath();
@@ -730,24 +791,26 @@ export function drawProjectFrameToCanvas(params: {
           ctx.fillStyle = sk.fill;
           ctx.fill();
         }
+        if (sk.kind === 'formula-card') {
+          ctx.setLineDash([8 * sx, 6 * sx]);
+        }
         if (
           sk.strokeWidth > 0 ||
           sk.kind === 'sketch-box' ||
           sk.kind === 'sketch-table' ||
           sk.kind === 'stamp' ||
           sk.kind === 'concept-card' ||
-          sk.kind === 'formula-card' ||
-          sk.kind === 'callout-banner' ||
-          sk.kind === 'before-after-card'
+          sk.kind === 'formula-card'
         ) {
           ctx.strokeStyle = sk.sketchMeta?.accentColor || sk.stroke || '#0F172A';
           ctx.lineWidth = Math.max(2, (sk.strokeWidth || 3) * sx);
           ctx.stroke();
         }
-        if (sk.kind === 'concept-card' || sk.kind === 'callout-banner' || sk.kind === 'before-after-card') {
+        ctx.setLineDash([]);
+        if (sk.kind === 'concept-card') {
           ctx.fillStyle = sk.sketchMeta?.accentColor || sk.stroke || '#1D4ED8';
           ctx.beginPath();
-          ctx.roundRect(-bw / 2, -bh / 2, bw, Math.max(4, 6 * sy), [rx, rx, 0, 0]);
+          ctx.roundRect(-bw / 2, -bh / 2, bw, Math.max(6, 9 * sy), [rx, rx, 0, 0]);
           ctx.fill();
         }
         if (sk.kind === 'stamp') {
@@ -1023,8 +1086,15 @@ export async function exportViaFastWebCodecs(params: {
     throw new Error('WebCodecs VideoEncoder / OfflineAudioContext unavailable in this browser.');
   }
 
-  // Ensure fonts loaded so notebook handwriting looks crisp on Canvas
+  // Ensure handwriting & UI Google Fonts are loaded into Canvas before drawing frames
   if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.allSettled([
+      document.fonts.load('700 48px "Caveat"'),
+      document.fonts.load('500 32px "Patrick Hand"'),
+      document.fonts.load('700 32px "Plus Jakarta Sans"'),
+      document.fonts.load('500 28px "DM Sans"'),
+      document.fonts.load('700 36px "JetBrains Mono"'),
+    ]);
     await document.fonts.ready.catch(() => undefined);
   }
 

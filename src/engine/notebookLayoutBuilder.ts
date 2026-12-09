@@ -10,6 +10,7 @@ import {
   type Scene,
   type SlideLayoutKind,
   type SubjectDomain,
+  type TtsTimedSegment,
 } from '../types/project';
 import { EDUCATIONAL_ILLUSTRATIONS, makeIllustrationClip, makeTextClip } from '../data/templates';
 import { createId, recalculateSceneTimings, roundTime } from './timelineMath';
@@ -129,6 +130,7 @@ export function applyStaggeredTimingToClips(
   clips: Clip[],
   sceneStartTime: number,
   sceneDuration: number,
+  ttsSegments?: TtsTimedSegment[],
 ): Clip[] {
   const safeDur = Math.max(2, sceneDuration);
   const visual = clips.filter((c) => c.type !== 'audio');
@@ -141,12 +143,15 @@ export function applyStaggeredTimingToClips(
     clip.name.includes('Underline') ||
     clip.name.includes('Subtitle') ||
     clip.name.includes('Subject Badge') ||
+    clip.name.includes('Progress Pill') ||
     clip.name.includes('Quiz Topic') ||
     clip.name.includes('Quiz Prompt') ||
     clip.name.includes('Timeline Axis') ||
     clip.name.includes('Base Axis') ||
     clip.name.includes('Notebook Sketch Table') ||
     clip.name.includes('Problem Banner') ||
+    clip.name.includes('Formula Card') ||
+    clip.name.includes('Formula Expression') ||
     clip.name.endsWith('Frame');
 
   const isReveal = (clip: Clip) =>
@@ -162,8 +167,7 @@ export function applyStaggeredTimingToClips(
     clip.name.includes('Bottom Note') ||
     clip.name.includes('Callout Banner');
 
-  // Group paired elements (e.g. Step 1 Card + Step 1 Text, Tile 2 + Point 2, Sticky Note + Text)
-  // so boxes never appear empty while waiting for their own text!
+  // Group paired elements (e.g. Step 1 Card + Step 1 Text, Point Card 2 + Point Text 2, Sticky Note + Text)
   const bodyClips = visual.filter((c) => !isImmediate(c) && !isReveal(c) && !isCallout(c));
   const groupKeys: string[] = [];
   const clipGroupKey = new Map<string, string>();
@@ -172,6 +176,8 @@ export function applyStaggeredTimingToClips(
     if (c.name.startsWith('Welcome Greeting')) return 'pair_welcome';
     const ctaMatch = c.name.match(/^Outro\s+CTA\s+(\d+)/i);
     if (ctaMatch) return `pair_cta_${ctaMatch[1]}`;
+    const bulletMatch = c.name.match(/^(?:Bullet|KV|Trap)\s+(?:Card|Text|Badge)\s+(\d+)/i);
+    if (bulletMatch) return `pair_pt_${bulletMatch[1]}`;
     const m = c.name.match(/^(Step\s+\d+|Recap\s+\w+\s+\d+|Comparison\s+\w+|Definition|Example|Formula\s+Variables|Shortcut\s+Note|Clues|Puzzle|Milestone\s+\d+|Solution\s+Steps|Grammar)/i);
     if (m) return `pair_${m[1].toLowerCase().replace(/\s+/g, '_').replace(/tiles?|cards?|points?|text|details?|body|list|banner|deduction/g, '')}`;
     if (c.name === 'Insight Card' || c.name === 'Chart Takeaways') return 'pair_insight';
@@ -183,8 +189,16 @@ export function applyStaggeredTimingToClips(
     clipGroupKey.set(c.id, key);
     if (!groupKeys.includes(key)) groupKeys.push(key);
   }
-  const bodyWindow = Math.min(2.4, safeDur * 0.32, Math.max(0.45, groupKeys.length * 0.35));
-  const bodyStep = groupKeys.length > 1 ? bodyWindow / (groupKeys.length - 1) : 0;
+
+  // Anchor visual reveals to actual spoken TTS segment timestamps when available,
+  // otherwise pace across ~55% of slide duration so long lectures reveal progressively!
+  const validSegs = (ttsSegments ?? []).filter((s) => s.endOffsetSec > s.startOffsetSec);
+  const voiceSpan =
+    validSegs.length > 0
+      ? Math.max(1.5, validSegs[validSegs.length - 1].endOffsetSec - validSegs[0].startOffsetSec)
+      : safeDur * 0.65;
+  const voiceStart = validSegs.length > 0 ? Math.max(0.15, validSegs[0].startOffsetSec) : 0.2;
+
   const groupIndexMap = new Map(groupKeys.map((k, idx) => [k, idx]));
 
   const staggeredVisual = visual.map((clip) => {
@@ -192,12 +206,28 @@ export function applyStaggeredTimingToClips(
     if (isImmediate(clip)) {
       offset = 0;
     } else if (isReveal(clip)) {
-      offset = roundTime(Math.max(1.1, Math.min(safeDur - 1.0, safeDur * 0.62)));
+      const revealAnchor =
+        validSegs.length >= 2
+          ? Math.max(safeDur * 0.58, validSegs[validSegs.length - 1].startOffsetSec)
+          : safeDur * 0.62;
+      offset = roundTime(Math.max(1.1, Math.min(safeDur - 1.0, revealAnchor)));
     } else if (isCallout(clip)) {
-      offset = roundTime(Math.max(0.65, Math.min(safeDur - 0.85, Math.min(2.6, safeDur * 0.42))));
+      const calloutAnchor =
+        validSegs.length >= 2
+          ? Math.max(safeDur * 0.45, validSegs[Math.max(0, validSegs.length - 2)].startOffsetSec)
+          : Math.min(safeDur * 0.55, Math.max(1.2, safeDur * 0.44));
+      offset = roundTime(Math.max(0.65, Math.min(safeDur - 0.85, calloutAnchor)));
     } else {
       const idx = groupIndexMap.get(clipGroupKey.get(clip.id) ?? clip.id) ?? 0;
-      offset = roundTime(Math.min(safeDur - 0.85, 0.2 + idx * bodyStep));
+      const count = Math.max(1, groupKeys.length);
+      if (validSegs.length >= count && count > 1) {
+        const segIdx = Math.min(validSegs.length - 1, Math.round((idx / (count - 1)) * Math.max(0, validSegs.length - 2)));
+        offset = roundTime(Math.min(safeDur - 0.85, Math.max(0.2, validSegs[segIdx].startOffsetSec)));
+      } else {
+        const span = Math.min(voiceSpan * 0.72, Math.max(1.0, (count - 1) * 1.35));
+        const step = count > 1 ? span / (count - 1) : 0;
+        offset = roundTime(Math.min(safeDur - 0.85, voiceStart + idx * step));
+      }
     }
     const startTime = roundTime(sceneStartTime + offset);
     const duration = roundTime(Math.max(0.5, safeDur - offset));
@@ -216,6 +246,8 @@ function addSubjectHeader(params: {
   sceneId: string;
   title: string;
   subject: SubjectDomain;
+  slideNumber?: number;
+  totalSlides?: number;
   startTime: number;
   duration: number;
   cx: number;
@@ -225,9 +257,24 @@ function addSubjectHeader(params: {
   headingFont: string;
   fs: (n: number) => number;
 }) {
-  const { clips, sceneId, title, subject, startTime, duration, cx, leftPad, cw, height, headingFont, fs } = params;
+  const {
+    clips,
+    sceneId,
+    title,
+    subject,
+    slideNumber,
+    totalSlides,
+    startTime,
+    duration,
+    cx,
+    leftPad,
+    cw,
+    height,
+    headingFont,
+    fs,
+  } = params;
   const pal = SUBJECT_PALETTES[subject] ?? SUBJECT_PALETTES['general-awareness'];
-  const titleSize = fitFontSize(fs(58), title, 38, fs(34));
+  const titleSize = fitFontSize(fs(54), title, 40, fs(32));
 
   clips.push(
     makeSketchClip({
@@ -236,16 +283,40 @@ function addSubjectHeader(params: {
       kind: 'badge-pill',
       startTime,
       duration,
-      x: leftPad + Math.min(cw * 0.16, fs(160)),
-      y: height * 0.052,
+      x: leftPad + Math.min(cw * 0.16, fs(165)),
+      y: height * 0.048,
       width: Math.min(cw * 0.34, Math.max(fs(190), pal.label.length * fs(13))),
-      height: fs(34),
+      height: fs(32),
       fill: pal.badgeBg,
       stroke: pal.badgeText,
       strokeWidth: 2,
       preset: 'fade-in',
       sketchMeta: { seed: 12, badgeText: pal.label },
     }),
+    ...(slideNumber && totalSlides
+      ? [
+          makeSketchClip({
+            sceneId,
+            name: 'Slide Progress Pill',
+            kind: 'badge-pill',
+            startTime,
+            duration,
+            x: leftPad + cw - fs(88),
+            y: height * 0.048,
+            width: fs(148),
+            height: fs(30),
+            fill: '#FFFFFF',
+            stroke: '#CBD5E1',
+            strokeWidth: 1.5,
+            preset: 'fade-in',
+            sketchMeta: {
+              seed: 13,
+              accentColor: '#475569',
+              badgeText: `SLIDE ${slideNumber} / ${totalSlides}`,
+            },
+          }),
+        ]
+      : []),
     makeTextClip({
       sceneId,
       name: 'Slide Topic Heading',
@@ -253,9 +324,9 @@ function addSubjectHeader(params: {
       startTime,
       duration,
       x: cx,
-      y: height * 0.118,
+      y: height * 0.115,
       width: cw * 0.92,
-      height: height * 0.105,
+      height: height * 0.10,
       fontSize: titleSize,
       fontWeight: 700,
       color: '#0F172A',
@@ -269,9 +340,9 @@ function addSubjectHeader(params: {
       startTime,
       duration,
       x: cx,
-      y: height * 0.178,
+      y: height * 0.172,
       width: cw * 0.48,
-      height: 20,
+      height: 18,
       stroke: pal.primary,
       strokeWidth: 4,
     }),
@@ -296,7 +367,8 @@ function addBottomBanner(params: {
   const text = (warningNote || keyTakeaway || '').trim();
   if (!text) return;
   const isWarn = Boolean(warningNote);
-  const y = params.y ?? height * 0.875;
+  // Keep bottom banner cleanly above bottom caption safe zone (bottom edge <= 86.5% height)
+  const y = Math.min(height * 0.818, params.y ?? height * 0.818);
 
   clips.push(
     makeSketchClip({
@@ -308,7 +380,7 @@ function addBottomBanner(params: {
       x: cx,
       y,
       width: cw * 0.9,
-      height: height * 0.115,
+      height: height * 0.098,
       stroke: isWarn ? '#DC2626' : '#16A34A',
       preset: 'slide-in',
       sketchMeta: {
@@ -324,10 +396,10 @@ function addBottomBanner(params: {
       startTime,
       duration,
       x: cx + cw * 0.01,
-      y: y + height * 0.008,
+      y: y + height * 0.012,
       width: cw * 0.84,
-      height: height * 0.085,
-      fontSize: fitFontSize(fs(28), text, 85, fs(21)),
+      height: height * 0.072,
+      fontSize: fitFontSize(fs(26), text, 95, fs(20)),
       fontWeight: 700,
       color: isWarn ? '#991B1B' : '#14532D',
       textAlign: 'left',
@@ -362,12 +434,26 @@ export function buildClipsForSlidePlan(params: {
 
   const headingFont = pickFontForText(slide.title, 'heading', paperTheme);
   const bodyFont = pickFontForText(slide.bullets.join(' '), 'body', paperTheme);
-  const ill =
-    EDUCATIONAL_ILLUSTRATIONS.find((i) => i.id === slide.illustrationId) ??
-    EDUCATIONAL_ILLUSTRATIONS[5];
-  const diagramSrc = slide.customDiagramDataUrl || slide.diagramUrl || ill.dataUrl;
-
+  const verifiedDiagramSrc = slide.customDiagramDataUrl || slide.diagramUrl;
+  const hasVerifiedDiagram = Boolean(verifiedDiagramSrc);
   const clips: Clip[] = [];
+  const headerOpts = {
+    clips,
+    sceneId,
+    title: slide.title,
+    subject: domain,
+    slideNumber: slide.slideNumber,
+    totalSlides: slide.totalSlides,
+    startTime,
+    duration,
+    cx,
+    leftPad,
+    cw,
+    height,
+    headingFont,
+    fs,
+  };
+
   const layout = slide.layoutKind;
 
   if (layout === 'title') {
@@ -408,9 +494,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: cy - height * 0.06,
+        y: cy - height * 0.085,
         width: cw * 0.88,
-        height: height * 0.24,
+        height: height * 0.20,
         fontSize: fitFontSize(fs(84), slide.title, 34, fs(48)),
         fontWeight: 700,
         color: pal.primary,
@@ -424,10 +510,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: cy + height * 0.14,
-        width: cw * 0.8,
-        height: height * 0.14,
-        fontSize: fitFontSize(fs(38), slide.subtitle || slide.bullets[0] || '', 70, fs(24)),
+        y: cy + height * 0.105,
+        width: cw * 0.72,
+        height: height * 0.115,
+        fontSize: fitFontSize(fs(34), slide.subtitle || slide.bullets[0] || '', 72, fs(24)),
         fontWeight: 500,
         color: '#0F172A',
         fontFamily: bodyFont,
@@ -439,10 +525,10 @@ export function buildClipsForSlidePlan(params: {
         kind: 'sticky-note',
         startTime,
         duration,
-        x: leftPad + cw * 0.82,
-        y: height * 0.8,
-        width: cw * 0.25,
-        height: height * 0.21,
+        x: leftPad + cw * 0.855,
+        y: height * 0.775,
+        width: cw * 0.23,
+        height: height * 0.165,
         fill: '#FEF08A',
         preset: 'pop-up',
         sketchMeta: { seed: 101, tiltDeg: -4 },
@@ -453,11 +539,11 @@ export function buildClipsForSlidePlan(params: {
         text: slide.keyTakeaway || 'Watch & revise key terms!',
         startTime,
         duration,
-        x: leftPad + cw * 0.82,
-        y: height * 0.8,
-        width: cw * 0.21,
-        height: height * 0.16,
-        fontSize: fitFontSize(fs(26), slide.keyTakeaway || '', 45, fs(18)),
+        x: leftPad + cw * 0.855,
+        y: height * 0.775,
+        width: cw * 0.19,
+        height: height * 0.125,
+        fontSize: fitFontSize(fs(25), slide.keyTakeaway || '', 45, fs(18)),
         fontWeight: 600,
         color: '#1E293B',
         fontFamily: bodyFont,
@@ -470,7 +556,7 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: leftPad + cw * 0.28,
-        y: height * 0.81,
+        y: height * 0.76,
         width: Math.min(cw * 0.48, fs(520)),
         height: fs(56),
         fill: '#EEF2FF',
@@ -488,25 +574,33 @@ export function buildClipsForSlidePlan(params: {
       }),
     );
   } else if (layout === 'definition') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
+    addSubjectHeader(headerOpts);
     const defText = slide.bullets[0] || slide.title;
-    const exampleText = slide.bullets.slice(1, 3).join('\n• ') || slide.keyTakeaway || '';
-    const centerY = !exampleText && !isPortrait ? height * 0.50 : isPortrait ? height * 0.52 : height * 0.43;
-    const cardY = !exampleText && !isPortrait ? height * 0.50 : isPortrait ? height * 0.31 : height * 0.43;
-    const cardH = !exampleText && !isPortrait ? height * 0.44 : isPortrait ? height * 0.2 : height * 0.36;
-    const illClip = makeIllustrationClip({
-      sceneId,
-      name: 'Definition Visual',
-      dataUrl: diagramSrc,
-      startTime,
-      duration,
-      x: isPortrait ? cx : leftPad + cw * 0.78,
-      y: centerY,
-      width: isPortrait ? cw * 0.44 : cw * 0.34,
-      height: cardH,
-      preset: 'zoom',
-    });
-    illClip.effects.frameDecoration = 'taped';
+    const remaining = slide.bullets.slice(1);
+    const exampleText = remaining.slice(0, 3).join('\n• ') || slide.keyTakeaway || '';
+    const centerY = !exampleText && !isPortrait ? height * 0.48 : isPortrait ? height * 0.52 : height * 0.40;
+    const cardY = !exampleText && !isPortrait ? height * 0.48 : isPortrait ? height * 0.31 : height * 0.40;
+    const cardH = !exampleText && !isPortrait ? height * 0.42 : isPortrait ? height * 0.2 : height * 0.34;
+    const showVisual = hasVerifiedDiagram;
+    if (showVisual && verifiedDiagramSrc) {
+      const illClip = makeIllustrationClip({
+        sceneId,
+        name: 'Definition Visual',
+        dataUrl: verifiedDiagramSrc,
+        startTime,
+        duration,
+        x: isPortrait ? cx : leftPad + cw * 0.78,
+        y: centerY,
+        width: isPortrait ? cw * 0.44 : cw * 0.34,
+        height: cardH,
+        preset: 'zoom',
+      });
+      illClip.effects.frameDecoration = 'taped';
+      clips.push(illClip);
+    }
+
+    const cardW = isPortrait || !showVisual ? cw * 0.9 : cw * 0.56;
+    const cardX = isPortrait || !showVisual ? cx : leftPad + cw * 0.3;
 
     clips.push(
       makeSketchClip({
@@ -515,9 +609,9 @@ export function buildClipsForSlidePlan(params: {
         kind: 'concept-card',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.3,
+        x: cardX,
         y: cardY,
-        width: isPortrait ? cw * 0.9 : cw * 0.56,
+        width: cardW,
         height: cardH,
         fill: pal.cardTint,
         stroke: pal.primary,
@@ -534,18 +628,17 @@ export function buildClipsForSlidePlan(params: {
         text: defText,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.3,
-        y: cardY + height * 0.025,
-        width: isPortrait ? cw * 0.82 : cw * 0.5,
+        x: cardX,
+        y: cardY + Math.max(height * 0.025, cardH * 0.09),
+        width: cardW * 0.9,
         height: isPortrait ? height * 0.14 : cardH * 0.72,
-        fontSize: fitFontSize(fs(34), defText, 95, fs(23)),
+        fontSize: fitFontSize(fs(34), defText, showVisual ? 95 : 140, fs(23)),
         fontWeight: 600,
         color: '#0F172A',
         textAlign: 'left',
         fontFamily: bodyFont,
         preset: 'fade-in',
       }),
-      illClip,
     );
 
     if (exampleText) {
@@ -558,9 +651,9 @@ export function buildClipsForSlidePlan(params: {
           startTime,
           duration,
           x: hasBottomBanner && !isPortrait ? leftPad + cw * 0.26 : cx,
-          y: isPortrait ? height * 0.72 : height * 0.74,
+          y: isPortrait ? height * 0.72 : height * 0.71,
           width: hasBottomBanner && !isPortrait ? cw * 0.47 : cw * 0.9,
-          height: height * 0.17,
+          height: height * 0.18,
           fill: '#FFFFFF',
           stroke: pal.secondary,
           preset: 'slide-in',
@@ -573,10 +666,10 @@ export function buildClipsForSlidePlan(params: {
           startTime,
           duration,
           x: hasBottomBanner && !isPortrait ? leftPad + cw * 0.26 : cx,
-          y: (isPortrait ? height * 0.72 : height * 0.74) + height * 0.022,
+          y: (isPortrait ? height * 0.72 : height * 0.71) + height * 0.024,
           width: hasBottomBanner && !isPortrait ? cw * 0.42 : cw * 0.82,
-          height: height * 0.11,
-          fontSize: fitFontSize(fs(28), exampleText, 85, fs(20)),
+          height: height * 0.12,
+          fontSize: fitFontSize(fs(27), exampleText, 95, fs(20)),
           fontWeight: 500,
           color: '#1E293B',
           textAlign: 'left',
@@ -595,9 +688,9 @@ export function buildClipsForSlidePlan(params: {
             startTime,
             duration,
             x: isPortrait ? cx : leftPad + cw * 0.74,
-            y: isPortrait ? height * 0.88 : height * 0.74,
+            y: isPortrait ? height * 0.84 : height * 0.71,
             width: isPortrait ? cw * 0.9 : cw * 0.44,
-            height: isPortrait ? height * 0.11 : height * 0.17,
+            height: isPortrait ? height * 0.10 : height * 0.18,
             stroke: isWarn ? '#DC2626' : '#16A34A',
             preset: 'slide-in',
             sketchMeta: {
@@ -613,10 +706,10 @@ export function buildClipsForSlidePlan(params: {
             startTime,
             duration,
             x: isPortrait ? cx : leftPad + cw * 0.74,
-            y: (isPortrait ? height * 0.88 : height * 0.74) + height * 0.015,
+            y: (isPortrait ? height * 0.84 : height * 0.71) + height * 0.018,
             width: isPortrait ? cw * 0.82 : cw * 0.38,
             height: height * 0.11,
-            fontSize: fitFontSize(fs(27), noteStr, 65, fs(19)),
+            fontSize: fitFontSize(fs(26), noteStr, 70, fs(19)),
             fontWeight: 700,
             color: isWarn ? '#991B1B' : '#78350F',
             textAlign: 'left',
@@ -627,7 +720,7 @@ export function buildClipsForSlidePlan(params: {
       }
     }
   } else if (layout === 'steps-flow' || layout === 'steps') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
+    addSubjectHeader(headerOpts);
     const steps = slide.bullets.slice(0, 4);
     const n = Math.max(1, steps.length);
     const keycaps = extractShortcutKeys(`${slide.title} ${steps.join(' ')}`);
@@ -775,20 +868,24 @@ export function buildClipsForSlidePlan(params: {
       height,
       bodyFont,
       fs,
-      y: height * 0.89,
+      y: height * 0.818,
     });
   } else if (layout === 'formula-board') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
-    const expr = slide.formulaSpec?.expression || slide.highlightTerm || slide.bullets[0] || slide.title;
-    const varList: string[] = slide.formulaSpec?.variables?.length
-      ? slide.formulaSpec.variables.map((v) => `${v.symbol} = ${v.meaning}`)
-      : slide.bullets.slice(0, 3);
+    addSubjectHeader(headerOpts);
+    const exprPrimary = slide.formulaSpec?.expression || slide.highlightTerm || slide.bullets[0] || slide.title;
+    const exprSecondary = slide.formulaSpec?.secondaryExpression;
+    const expr = exprSecondary ? `${exprPrimary}\n${exprSecondary}` : exprPrimary;
+    const varLines = slide.formulaSpec?.variables?.map((v) => `${v.symbol} = ${v.meaning}`) ?? [];
+    const noteLines = slide.formulaSpec?.notes ?? [];
+    const combinedVars = [...varLines, ...noteLines];
+    const nonFormulaBullets = slide.bullets.filter((b) => !/^formula\s*[:\-]/i.test(b));
+    const varList: string[] = combinedVars.length > 0 ? combinedVars : (nonFormulaBullets.length > 0 ? nonFormulaBullets : slide.bullets).slice(0, 3);
     const tipOrTrick =
       slide.formulaSpec?.shortcut ||
       slide.keyTakeaway ||
       slide.warningNote ||
-      slide.bullets[slide.bullets.length - 1] ||
-      '';
+      nonFormulaBullets[nonFormulaBullets.length - 1] ||
+      slide.title;
 
     clips.push(
       makeSketchClip({
@@ -798,9 +895,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: height * 0.355,
+        y: height * 0.34,
         width: cw * 0.9,
-        height: height * 0.23,
+        height: exprSecondary ? height * 0.25 : height * 0.21,
         fill: pal.cardTint,
         stroke: pal.primary,
         preset: 'pop-up',
@@ -813,10 +910,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: height * 0.355,
+        y: height * 0.34,
         width: cw * 0.84,
-        height: height * 0.18,
-        fontSize: fitFontSize(fs(52), expr, 42, fs(28)),
+        height: exprSecondary ? height * 0.21 : height * 0.17,
+        fontSize: fitFontSize(fs(exprSecondary ? 40 : 50), expr, exprSecondary ? 76 : 44, fs(25)),
         fontWeight: 700,
         color: pal.primary,
         fontFamily: '"JetBrains Mono", "Plus Jakarta Sans", monospace',
@@ -829,13 +926,13 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.27,
-        y: isPortrait ? height * 0.6 : height * 0.69,
+        y: isPortrait ? height * 0.59 : height * 0.67,
         width: isPortrait ? cw * 0.9 : cw * 0.5,
-        height: isPortrait ? height * 0.2 : height * 0.36,
+        height: isPortrait ? height * 0.2 : height * 0.34,
         fill: '#FFFFFF',
         stroke: pal.secondary,
         preset: 'slide-in',
-        sketchMeta: { seed: 361, accentColor: pal.secondary, cardTitle: 'VARIABLES & MEANING' },
+        sketchMeta: { seed: 361, accentColor: pal.secondary, cardTitle: 'CONCEPTS & VARIABLES' },
       }),
       makeTextClip({
         sceneId,
@@ -844,10 +941,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.27,
-        y: (isPortrait ? height * 0.6 : height * 0.69) + height * 0.03,
+        y: (isPortrait ? height * 0.59 : height * 0.67) + height * 0.032,
         width: isPortrait ? cw * 0.82 : cw * 0.44,
-        height: isPortrait ? height * 0.14 : height * 0.26,
-        fontSize: fitFontSize(fs(30), varList.join(' '), 110, fs(20)),
+        height: isPortrait ? height * 0.14 : height * 0.24,
+        fontSize: fitFontSize(fs(29), varList.join(' '), 115, fs(20)),
         fontWeight: 500,
         color: '#0F172A',
         textAlign: 'left',
@@ -861,15 +958,15 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.74,
-        y: isPortrait ? height * 0.82 : height * 0.69,
+        y: isPortrait ? height * 0.80 : height * 0.67,
         width: isPortrait ? cw * 0.9 : cw * 0.41,
-        height: isPortrait ? height * 0.16 : height * 0.36,
+        height: isPortrait ? height * 0.14 : height * 0.34,
         stroke: '#D97706',
         preset: 'slide-in',
         sketchMeta: {
           seed: 362,
           cardVariant: slide.warningNote ? 'warning' : 'shortcut',
-          cardTitle: slide.warningNote ? 'WATCH OUT / UNIT CHECK' : 'EXAM SHORTCUT',
+          cardTitle: slide.warningNote ? 'WATCH OUT / UNIT CHECK' : 'KEY INTERPRETATION',
         },
       }),
       makeTextClip({
@@ -879,10 +976,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.74,
-        y: (isPortrait ? height * 0.82 : height * 0.69) + height * 0.025,
+        y: (isPortrait ? height * 0.80 : height * 0.67) + height * 0.025,
         width: isPortrait ? cw * 0.82 : cw * 0.36,
-        height: isPortrait ? height * 0.11 : height * 0.25,
-        fontSize: fitFontSize(fs(30), tipOrTrick, 90, fs(20)),
+        height: isPortrait ? height * 0.1 : height * 0.24,
+        fontSize: fitFontSize(fs(28), tipOrTrick, 95, fs(20)),
         fontWeight: 700,
         color: slide.warningNote ? '#991B1B' : '#78350F',
         textAlign: 'left',
@@ -891,41 +988,50 @@ export function buildClipsForSlidePlan(params: {
       }),
     );
   } else if (layout === 'chart-insight' || layout === 'diagram-focal') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
+    addSubjectHeader(headerOpts);
     const visualUrl =
       layout === 'chart-insight' && slide.chartSpec
         ? buildDataChartSvgUrl(slide.chartSpec)
-        : diagramSrc;
+        : verifiedDiagramSrc;
     const isChart = layout === 'chart-insight';
-    const visualClip = makeIllustrationClip({
-      sceneId,
-      name: isChart ? 'Insight Chart Frame' : 'Domain Diagram Frame',
-      dataUrl: visualUrl,
-      startTime,
-      duration,
-      x: isPortrait ? cx : leftPad + cw * 0.29,
-      y: isPortrait ? height * 0.39 : height * 0.54,
-      width: isPortrait ? cw * 0.86 : cw * 0.54,
-      height: isPortrait ? height * 0.34 : height * 0.58,
-      preset: 'zoom',
-    });
-    visualClip.effects.frameDecoration = isChart ? 'sketch-border' : 'taped';
-
-    const pointsText = slide.bullets.map((b, i) => `${i + 1}. ${b}`).join('\n\n');
+    const hasVisual = Boolean(visualUrl);
     const hasBottomNote = Boolean(slide.warningNote || slide.keyTakeaway);
 
+    if (hasVisual && visualUrl) {
+      const visualClip = makeIllustrationClip({
+        sceneId,
+        name: isChart ? 'Insight Chart Frame' : 'Domain Diagram Frame',
+        dataUrl: visualUrl,
+        startTime,
+        duration,
+        x: isPortrait ? cx : leftPad + cw * 0.255,
+        y: isPortrait ? height * 0.38 : height * 0.52,
+        width: isPortrait ? cw * 0.86 : cw * 0.49,
+        height: isPortrait ? height * 0.33 : height * 0.56,
+        preset: 'zoom',
+      });
+      visualClip.effects.frameDecoration = isChart ? 'sketch-border' : 'taped';
+      clips.push(visualClip);
+    }
+
+    const rawPoints = slide.bullets.map((b, i) => `${i + 1}. ${b}`);
+    const pointsText = rawPoints.join(rawPoints.join(' ').length > 220 ? '\n' : '\n\n');
+    const cardW = isPortrait || !hasVisual ? cw * 0.9 : cw * 0.43;
+    const cardX = isPortrait || !hasVisual ? cx : leftPad + cw * 0.775;
+    const cardY = isPortrait ? height * 0.70 : hasBottomNote ? height * 0.455 : height * 0.52;
+    const cardH = isPortrait ? height * 0.22 : hasBottomNote ? height * 0.46 : height * 0.56;
+
     clips.push(
-      visualClip,
       makeSketchClip({
         sceneId,
         name: isChart ? 'Insight Card' : 'Mechanism Card',
         kind: 'concept-card',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.78,
-        y: isPortrait ? height * 0.71 : hasBottomNote ? height * 0.44 : height * 0.53,
-        width: isPortrait ? cw * 0.9 : cw * 0.38,
-        height: isPortrait ? height * 0.22 : hasBottomNote ? height * 0.42 : height * 0.56,
+        x: cardX,
+        y: cardY,
+        width: cardW,
+        height: cardH,
         fill: '#FFFFFF',
         stroke: pal.primary,
         preset: 'slide-in',
@@ -941,11 +1047,11 @@ export function buildClipsForSlidePlan(params: {
         text: pointsText,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.78,
-        y: (isPortrait ? height * 0.71 : hasBottomNote ? height * 0.44 : height * 0.53) + height * 0.03,
-        width: isPortrait ? cw * 0.82 : cw * 0.33,
-        height: isPortrait ? height * 0.16 : hasBottomNote ? height * 0.3 : height * 0.44,
-        fontSize: fitFontSize(fs(31), pointsText, 140, fs(21)),
+        x: cardX,
+        y: cardY + Math.max(height * 0.028, cardH * 0.065),
+        width: cardW * 0.90,
+        height: cardH * 0.80,
+        fontSize: fitFontSize(fs(29), pointsText, hasVisual ? 190 : 250, fs(20)),
         fontWeight: 500,
         color: '#0F172A',
         textAlign: 'left',
@@ -954,7 +1060,7 @@ export function buildClipsForSlidePlan(params: {
       }),
     );
 
-    if (!isPortrait) {
+    if (!isPortrait && hasVisual) {
       clips.push(
         makeSketchClip({
           sceneId,
@@ -962,9 +1068,9 @@ export function buildClipsForSlidePlan(params: {
           kind: 'sketch-arrow',
           startTime,
           duration,
-          x: leftPad + cw * 0.575,
-          y: height * 0.5,
-          width: cw * 0.04,
+          x: leftPad + cw * 0.53,
+          y: height * 0.49,
+          width: cw * 0.036,
           height: 52,
           stroke: pal.secondary,
           strokeWidth: 4,
@@ -983,10 +1089,10 @@ export function buildClipsForSlidePlan(params: {
           kind: 'callout-banner',
           startTime,
           duration,
-          x: isPortrait ? cx : leftPad + cw * 0.78,
-          y: isPortrait ? height * 0.89 : height * 0.76,
-          width: isPortrait ? cw * 0.9 : cw * 0.38,
-          height: isPortrait ? height * 0.1 : height * 0.15,
+          x: isPortrait || !hasVisual ? cx : leftPad + cw * 0.775,
+          y: isPortrait ? height * 0.84 : hasVisual ? height * 0.785 : height * 0.818,
+          width: isPortrait || !hasVisual ? cw * 0.9 : cw * 0.43,
+          height: isPortrait || !hasVisual ? height * 0.10 : height * 0.165,
           stroke: isWarn ? '#DC2626' : '#16A34A',
           preset: 'slide-in',
           sketchMeta: {
@@ -1001,11 +1107,11 @@ export function buildClipsForSlidePlan(params: {
           text: note,
           startTime,
           duration,
-          x: isPortrait ? cx : leftPad + cw * 0.78,
-          y: (isPortrait ? height * 0.89 : height * 0.76) + height * 0.015,
-          width: isPortrait ? cw * 0.82 : cw * 0.33,
-          height: height * 0.1,
-          fontSize: fitFontSize(fs(26), note, 70, fs(19)),
+          x: isPortrait || !hasVisual ? cx : leftPad + cw * 0.775,
+          y: (isPortrait ? height * 0.84 : hasVisual ? height * 0.785 : height * 0.818) + height * 0.012,
+          width: isPortrait || !hasVisual ? cw * 0.82 : cw * 0.39,
+          height: isPortrait || !hasVisual ? height * 0.09 : height * 0.125,
+          fontSize: fitFontSize(fs(24), note, 92, fs(20)),
           fontWeight: 700,
           color: isWarn ? '#991B1B' : '#14532D',
           textAlign: 'left',
@@ -1191,7 +1297,7 @@ export function buildClipsForSlidePlan(params: {
       height,
       bodyFont,
       fs,
-      y: height * 0.865,
+      y: height * 0.818,
     });
   } else if (layout === 'before-after' || layout === 'comparison') {
     addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
@@ -1332,9 +1438,9 @@ export function buildClipsForSlidePlan(params: {
           startTime,
           duration,
           x: isPortrait ? cx : leftPad + cw * 0.27,
-          y: isPortrait ? height * 0.38 : height * 0.53,
+          y: isPortrait ? height * 0.38 : height * 0.51,
           width: isPortrait ? cw * 0.9 : cw * 0.5,
-          height: isPortrait ? height * 0.32 : height * 0.56,
+          height: isPortrait ? height * 0.32 : height * 0.54,
           stroke: pal.primary,
           strokeWidth: 3.5,
           sketchMeta: {
@@ -1344,17 +1450,17 @@ export function buildClipsForSlidePlan(params: {
           },
         }),
       );
-    } else {
+    } else if (hasVerifiedDiagram && verifiedDiagramSrc) {
       const diagClip = makeIllustrationClip({
         sceneId,
         name: 'Puzzle Diagram Frame',
-        dataUrl: diagramSrc,
+        dataUrl: verifiedDiagramSrc,
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.27,
-        y: isPortrait ? height * 0.38 : height * 0.53,
+        y: isPortrait ? height * 0.38 : height * 0.51,
         width: isPortrait ? cw * 0.72 : cw * 0.46,
-        height: isPortrait ? height * 0.3 : height * 0.54,
+        height: isPortrait ? height * 0.3 : height * 0.52,
         preset: 'zoom',
       });
       diagClip.effects.frameDecoration = 'sketch-border';
@@ -1362,6 +1468,7 @@ export function buildClipsForSlidePlan(params: {
     }
 
     const dedText = slide.keyTakeaway || slide.warningNote || 'Lock definitive constraints first, then eliminate false branches.';
+    const hasPuzzleVisual = Boolean((slide.tableRows && slide.tableRows.length >= 2) || (hasVerifiedDiagram && verifiedDiagramSrc));
     clips.push(
       makeSketchClip({
         sceneId,
@@ -1369,9 +1476,9 @@ export function buildClipsForSlidePlan(params: {
         kind: 'concept-card',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.76,
-        y: isPortrait ? height * 0.68 : height * 0.44,
-        width: isPortrait ? cw * 0.9 : cw * 0.42,
+        x: isPortrait || !hasPuzzleVisual ? cx : leftPad + cw * 0.76,
+        y: isPortrait ? height * 0.68 : height * 0.43,
+        width: isPortrait || !hasPuzzleVisual ? cw * 0.9 : cw * 0.42,
         height: isPortrait ? height * 0.22 : height * 0.4,
         fill: '#FFFFFF',
         stroke: pal.primary,
@@ -1384,9 +1491,9 @@ export function buildClipsForSlidePlan(params: {
         text: cluesText,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.76,
-        y: (isPortrait ? height * 0.68 : height * 0.44) + height * 0.025,
-        width: isPortrait ? cw * 0.82 : cw * 0.37,
+        x: isPortrait || !hasPuzzleVisual ? cx : leftPad + cw * 0.76,
+        y: (isPortrait ? height * 0.68 : height * 0.43) + height * 0.03,
+        width: isPortrait || !hasPuzzleVisual ? cw * 0.82 : cw * 0.37,
         height: isPortrait ? height * 0.16 : height * 0.3,
         fontSize: fitFontSize(fs(29), cluesText, 130, fs(20)),
         fontWeight: 500,
@@ -1401,10 +1508,10 @@ export function buildClipsForSlidePlan(params: {
         kind: 'callout-banner',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.76,
-        y: isPortrait ? height * 0.87 : height * 0.75,
-        width: isPortrait ? cw * 0.9 : cw * 0.42,
-        height: isPortrait ? height * 0.11 : height * 0.17,
+        x: isPortrait || !hasPuzzleVisual ? cx : leftPad + cw * 0.76,
+        y: isPortrait ? height * 0.84 : height * 0.74,
+        width: isPortrait || !hasPuzzleVisual ? cw * 0.9 : cw * 0.42,
+        height: isPortrait ? height * 0.10 : height * 0.16,
         stroke: '#16A34A',
         preset: 'slide-in',
         sketchMeta: { seed: 442, cardVariant: 'correct', cardTitle: 'SOLVING STRATEGY' },
@@ -1415,9 +1522,9 @@ export function buildClipsForSlidePlan(params: {
         text: dedText,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.76,
-        y: (isPortrait ? height * 0.87 : height * 0.75) + height * 0.015,
-        width: isPortrait ? cw * 0.82 : cw * 0.37,
+        x: isPortrait || !hasPuzzleVisual ? cx : leftPad + cw * 0.76,
+        y: (isPortrait ? height * 0.84 : height * 0.74) + height * 0.015,
+        width: isPortrait || !hasPuzzleVisual ? cw * 0.82 : cw * 0.37,
         height: height * 0.1,
         fontSize: fitFontSize(fs(26), dedText, 75, fs(19)),
         fontWeight: 700,
@@ -1428,12 +1535,16 @@ export function buildClipsForSlidePlan(params: {
       }),
     );
   } else if (layout === 'worked-example') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
-    const probText = slide.quizQuestion || slide.bullets[0] || slide.title;
-    const solSteps = (slide.bullets.length > 1 ? slide.bullets.slice(1) : slide.bullets)
-      .map((b, i) => `Step ${i + 1}: ${b}`)
-      .join('\n\n');
-    const answerText = slide.keyTakeaway || slide.highlightTerm || slide.bullets[slide.bullets.length - 1] || 'Verified Solution';
+    addSubjectHeader(headerOpts);
+    const wp = slide.workedProblem;
+    const probText = wp
+      ? (wp.formula ? `${wp.problem}\nFormula: ${wp.formula}` : wp.problem)
+      : (slide.quizQuestion || slide.bullets[0] || slide.title);
+    const stepItems = wp
+      ? wp.steps
+      : (slide.bullets.length > 1 ? slide.bullets.slice(1) : slide.bullets);
+    const solSteps = stepItems.map((b, i) => `Step ${i + 1}: ${b}`).join('\n\n');
+    const answerText = wp?.answer || slide.keyTakeaway || slide.highlightTerm || slide.bullets[slide.bullets.length - 1] || 'Verified Solution';
 
     clips.push(
       makeSketchClip({
@@ -1443,13 +1554,13 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: height * 0.3,
+        y: height * 0.295,
         width: cw * 0.9,
-        height: height * 0.15,
+        height: wp?.formula ? height * 0.175 : height * 0.145,
         fill: pal.cardTint,
         stroke: pal.primary,
         preset: 'slide-in',
-        sketchMeta: { seed: 460, cardVariant: 'default', cardTitle: 'PROBLEM / GIVEN' },
+        sketchMeta: { seed: 460, cardVariant: 'default', cardTitle: 'PROBLEM & FORMULA' },
       }),
       makeTextClip({
         sceneId,
@@ -1458,10 +1569,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: height * 0.31,
+        y: height * 0.305,
         width: cw * 0.84,
-        height: height * 0.1,
-        fontSize: fitFontSize(fs(32), probText, 95, fs(22)),
+        height: wp?.formula ? height * 0.135 : height * 0.105,
+        fontSize: fitFontSize(fs(29), probText, 125, fs(21)),
         fontWeight: 700,
         color: '#0F172A',
         textAlign: 'left',
@@ -1475,9 +1586,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.32,
-        y: isPortrait ? height * 0.56 : height * 0.64,
+        y: isPortrait ? height * 0.56 : height * 0.625,
         width: isPortrait ? cw * 0.9 : cw * 0.56,
-        height: isPortrait ? height * 0.25 : height * 0.44,
+        height: isPortrait ? height * 0.25 : height * 0.42,
         fill: '#FFFFFF',
         stroke: pal.secondary,
         preset: 'slide-in',
@@ -1490,10 +1601,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.32,
-        y: (isPortrait ? height * 0.56 : height * 0.64) + height * 0.025,
+        y: (isPortrait ? height * 0.56 : height * 0.625) + height * 0.032,
         width: isPortrait ? cw * 0.82 : cw * 0.5,
-        height: isPortrait ? height * 0.18 : height * 0.34,
-        fontSize: fitFontSize(fs(29), solSteps, 140, fs(20)),
+        height: isPortrait ? height * 0.18 : height * 0.32,
+        fontSize: fitFontSize(fs(29), solSteps, 155, fs(20)),
         fontWeight: 500,
         color: '#0F172A',
         textAlign: 'left',
@@ -1507,9 +1618,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.78,
-        y: isPortrait ? height * 0.82 : height * 0.64,
+        y: isPortrait ? height * 0.81 : height * 0.625,
         width: isPortrait ? cw * 0.9 : cw * 0.31,
-        height: isPortrait ? height * 0.17 : height * 0.44,
+        height: isPortrait ? height * 0.15 : height * 0.42,
         fill: '#F0FDF4',
         stroke: '#16A34A',
         preset: 'pop-up',
@@ -1522,9 +1633,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.78,
-        y: isPortrait ? height * 0.76 : height * 0.51,
+        y: isPortrait ? height * 0.75 : height * 0.495,
         width: fs(190),
-        height: fs(56),
+        height: fs(52),
         stroke: '#15803D',
         trackId: 'V4',
         preset: 'pop-up',
@@ -1537,10 +1648,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.78,
-        y: (isPortrait ? height * 0.82 : height * 0.68) + height * 0.02,
+        y: (isPortrait ? height * 0.82 : height * 0.665) + height * 0.02,
         width: isPortrait ? cw * 0.82 : cw * 0.27,
-        height: isPortrait ? height * 0.1 : height * 0.22,
-        fontSize: fitFontSize(fs(32), answerText, 65, fs(21)),
+        height: isPortrait ? height * 0.09 : height * 0.23,
+        fontSize: fitFontSize(fs(30), answerText, 75, fs(21)),
         fontWeight: 700,
         color: '#14532D',
         fontFamily: headingFont,
@@ -1548,83 +1659,137 @@ export function buildClipsForSlidePlan(params: {
       }),
     );
   } else if (layout === 'qa-card') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
-    const qText = slide.quizQuestion || slide.bullets[0] || slide.title;
-    const aText =
-      slide.keyTakeaway ||
-      (slide.bullets.length > 1 ? slide.bullets.slice(1).join('\n• ') : slide.bullets[0]) ||
-      slide.title;
+    addSubjectHeader(headerOpts);
+    if (slide.answerKeyItems && slide.answerKeyItems.length > 0) {
+      const items = slide.answerKeyItems.slice(0, 4);
+      const count = items.length;
+      const availH = height * 0.65;
+      const topY = height * 0.22;
+      const gapY = height * 0.022;
+      const rowH = Math.min(height * 0.16, (availH - gapY * (count - 1)) / count);
+      items.forEach((ak, idx) => {
+        const y = topY + idx * (rowH + gapY) + rowH / 2;
+        clips.push(
+          makeSketchClip({
+            sceneId,
+            name: `Bullet Card ${idx + 1}`,
+            kind: 'callout-banner',
+            startTime,
+            duration,
+            x: cx,
+            y,
+            width: cw * 0.9,
+            height: rowH,
+            fill: '#F0FDF4',
+            stroke: idx % 2 === 0 ? '#16A34A' : pal.primary,
+            preset: 'slide-in',
+            sketchMeta: {
+              seed: 485 + idx,
+              cardVariant: idx % 2 === 0 ? 'correct' : 'default',
+              cardTitle: ak.label + (ak.answerLetter ? ` · OPTION ${ak.answerLetter}` : ''),
+            },
+          }),
+          makeTextClip({
+            sceneId,
+            name: `Bullet Text ${idx + 1}`,
+            text: ak.explanation,
+            startTime,
+            duration,
+            x: cx + cw * 0.01,
+            y: y + rowH * 0.08,
+            width: cw * 0.84,
+            height: rowH * 0.72,
+            fontSize: fitFontSize(fs(27), ak.explanation, 125, fs(20)),
+            fontWeight: 600,
+            color: '#0F172A',
+            textAlign: 'left',
+            fontFamily: bodyFont,
+            preset: 'fade-in',
+          }),
+        );
+      });
+    } else {
+      const qText = slide.quizQuestion || slide.bullets[0] || slide.title;
+      const aText =
+        slide.keyTakeaway ||
+        (slide.bullets.length > 1 ? slide.bullets.slice(1).join('\n• ') : slide.bullets[0]) ||
+        slide.title;
 
-    clips.push(
-      makeSketchClip({
-        sceneId,
-        name: 'Problem Banner',
-        kind: 'concept-card',
-        startTime,
-        duration,
-        x: cx,
-        y: height * 0.37,
-        width: cw * 0.9,
-        height: height * 0.27,
-        fill: pal.cardTint,
-        stroke: pal.primary,
-        preset: 'slide-in',
-        sketchMeta: { seed: 480, accentColor: pal.primary, cardTitle: 'QUESTION / PROMPT' },
-      }),
-      makeTextClip({
-        sceneId,
-        name: 'Question Prompt',
-        text: qText,
-        startTime,
-        duration,
-        x: cx,
-        y: height * 0.39,
-        width: cw * 0.82,
-        height: height * 0.18,
-        fontSize: fitFontSize(fs(36), qText, 90, fs(24)),
-        fontWeight: 700,
-        color: '#0F172A',
-        textAlign: 'left',
-        fontFamily: bodyFont,
-        preset: 'fade-in',
-      }),
-      makeSketchClip({
-        sceneId,
-        name: 'Answer Reveal Banner',
-        kind: 'callout-banner',
-        startTime,
-        duration,
-        x: cx,
-        y: height * 0.71,
-        width: cw * 0.9,
-        height: height * 0.26,
-        stroke: '#16A34A',
-        preset: 'pop-up',
-        sketchMeta: { seed: 481, cardVariant: 'correct', cardTitle: 'ANSWER & EXPLANATION' },
-      }),
-      makeTextClip({
-        sceneId,
-        name: 'Answer Explanation Text',
-        text: aText.startsWith('•') ? aText : `✓ ${aText}`,
-        startTime,
-        duration,
-        x: cx,
-        y: height * 0.725,
-        width: cw * 0.82,
-        height: height * 0.18,
-        fontSize: fitFontSize(fs(32), aText, 120, fs(21)),
-        fontWeight: 600,
-        color: '#14532D',
-        textAlign: 'left',
-        fontFamily: bodyFont,
-        preset: 'fade-in',
-      }),
-    );
+      clips.push(
+        makeSketchClip({
+          sceneId,
+          name: 'Problem Banner',
+          kind: 'concept-card',
+          startTime,
+          duration,
+          x: cx,
+          y: height * 0.35,
+          width: cw * 0.9,
+          height: height * 0.25,
+          fill: pal.cardTint,
+          stroke: pal.primary,
+          preset: 'slide-in',
+          sketchMeta: { seed: 480, accentColor: pal.primary, cardTitle: 'QUESTION / PROMPT' },
+        }),
+        makeTextClip({
+          sceneId,
+          name: 'Question Prompt',
+          text: qText,
+          startTime,
+          duration,
+          x: cx,
+          y: height * 0.37,
+          width: cw * 0.82,
+          height: height * 0.17,
+          fontSize: fitFontSize(fs(34), qText, 95, fs(23)),
+          fontWeight: 700,
+          color: '#0F172A',
+          textAlign: 'left',
+          fontFamily: bodyFont,
+          preset: 'fade-in',
+        }),
+        makeSketchClip({
+          sceneId,
+          name: 'Answer Reveal Banner',
+          kind: 'callout-banner',
+          startTime,
+          duration,
+          x: cx,
+          y: height * 0.67,
+          width: cw * 0.9,
+          height: height * 0.25,
+          stroke: '#16A34A',
+          preset: 'pop-up',
+          sketchMeta: { seed: 481, cardVariant: 'correct', cardTitle: 'ANSWER & EXPLANATION' },
+        }),
+        makeTextClip({
+          sceneId,
+          name: 'Answer Explanation Text',
+          text: aText.startsWith('•') ? aText : `✓ ${aText}`,
+          startTime,
+          duration,
+          x: cx,
+          y: height * 0.69,
+          width: cw * 0.82,
+          height: height * 0.17,
+          fontSize: fitFontSize(fs(30), aText, 125, fs(21)),
+          fontWeight: 600,
+          color: '#14532D',
+          textAlign: 'left',
+          fontFamily: bodyFont,
+          preset: 'fade-in',
+        }),
+      );
+    }
   } else if (layout === 'two-column-sketch') {
     const mid = Math.ceil(slide.bullets.length / 2);
     const leftBullets = slide.bullets.slice(0, Math.max(1, mid));
     const rightBullets = slide.bullets.slice(Math.max(1, mid));
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
+    addSubjectHeader(headerOpts);
+    const showRightDiagram = rightBullets.length === 0 && hasVerifiedDiagram && verifiedDiagramSrc;
+    const hasBottom = Boolean(slide.warningNote || slide.keyTakeaway);
+    const colH = isPortrait ? height * 0.26 : hasBottom ? height * 0.51 : height * 0.60;
+    const colY = isPortrait ? height * 0.36 : hasBottom ? height * 0.48 : height * 0.52;
 
     clips.push(
       makeSketchClip({
@@ -1633,10 +1798,10 @@ export function buildClipsForSlidePlan(params: {
         kind: 'sketch-box',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.25,
-        y: isPortrait ? height * 0.38 : height * 0.54,
+        x: isPortrait ? cx : leftPad + cw * 0.24,
+        y: colY,
         width: isPortrait ? cw * 0.92 : cw * 0.45,
-        height: isPortrait ? height * 0.28 : height * 0.62,
+        height: colH,
         stroke: pal.primary,
         strokeWidth: 3.5,
         sketchMeta: { seed: 202, roughness: 1.9, doubleStroke: true },
@@ -1644,16 +1809,16 @@ export function buildClipsForSlidePlan(params: {
       makeTextClip({
         sceneId,
         name: 'Left Points',
-        text: leftBullets.map((b, i) => `${i + 1}. ${b}`).join('\n\n'),
+        text: leftBullets.map((b) => `• ${b}`).join('\n\n'),
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.25,
-        y: isPortrait ? height * 0.38 : height * 0.54,
+        x: isPortrait ? cx : leftPad + cw * 0.24,
+        y: colY,
         width: isPortrait ? cw * 0.82 : cw * 0.39,
-        height: isPortrait ? height * 0.22 : height * 0.52,
-        fontSize: fitFontSize(fs(34), leftBullets.join(' '), 115, fs(22)),
+        height: isPortrait ? height * 0.20 : colH * 0.86,
+        fontSize: fitFontSize(fs(31), leftBullets.join(' '), 130, fs(21)),
         fontWeight: 500,
-        color: pal.primary,
+        color: '#0F172A',
         textAlign: 'left',
         fontFamily: bodyFont,
         preset: 'fade-in',
@@ -1664,11 +1829,11 @@ export function buildClipsForSlidePlan(params: {
         kind: 'sketch-box',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.75,
-        y: isPortrait ? height * 0.71 : height * 0.54,
+        x: isPortrait ? cx : leftPad + cw * 0.76,
+        y: isPortrait ? height * 0.68 : colY,
         width: isPortrait ? cw * 0.92 : cw * 0.45,
-        height: isPortrait ? height * 0.28 : height * 0.62,
-        stroke: '#0F172A',
+        height: colH,
+        stroke: pal.secondary,
         strokeWidth: 3.5,
         sketchMeta: { seed: 303, roughness: 1.9, doubleStroke: true },
       }),
@@ -1682,11 +1847,11 @@ export function buildClipsForSlidePlan(params: {
           text: rightBullets.map((b) => `• ${b}`).join('\n\n'),
           startTime,
           duration,
-          x: isPortrait ? cx : leftPad + cw * 0.75,
-          y: isPortrait ? height * 0.71 : height * 0.54,
+          x: isPortrait ? cx : leftPad + cw * 0.76,
+          y: isPortrait ? height * 0.68 : colY,
           width: isPortrait ? cw * 0.82 : cw * 0.39,
-          height: isPortrait ? height * 0.22 : height * 0.52,
-          fontSize: fitFontSize(fs(34), rightBullets.join(' '), 115, fs(22)),
+          height: isPortrait ? height * 0.20 : colH * 0.86,
+          fontSize: fitFontSize(fs(31), rightBullets.join(' '), 130, fs(21)),
           fontWeight: 500,
           color: '#0F172A',
           textAlign: 'left',
@@ -1694,24 +1859,24 @@ export function buildClipsForSlidePlan(params: {
           preset: 'fade-in',
         }),
       );
-    } else {
+    } else if (showRightDiagram && verifiedDiagramSrc) {
       const illClip = makeIllustrationClip({
         sceneId,
         name: 'Diagram Visual',
-        dataUrl: diagramSrc,
+        dataUrl: verifiedDiagramSrc,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.75,
-        y: isPortrait ? height * 0.71 : height * 0.52,
-        width: cw * 0.32,
-        height: height * 0.36,
+        x: isPortrait ? cx : leftPad + cw * 0.76,
+        y: isPortrait ? height * 0.68 : colY,
+        width: cw * 0.36,
+        height: colH * 0.75,
         preset: 'zoom',
       });
       illClip.effects.frameDecoration = 'paperclip';
       clips.push(illClip);
     }
 
-    if (!isPortrait) {
+    if (!isPortrait && (slide.intent === 'comparison' || slide.intent === 'process' || showRightDiagram)) {
       clips.push(
         makeSketchClip({
           sceneId,
@@ -1720,45 +1885,45 @@ export function buildClipsForSlidePlan(params: {
           startTime,
           duration,
           x: cx,
-          y: height * 0.52,
-          width: cw * 0.08,
-          height: 60,
+          y: colY,
+          width: cw * 0.055,
+          height: 52,
           stroke: pal.secondary,
           strokeWidth: 4,
           sketchMeta: { seed: 404, arrowDirection: 'right' },
         }),
       );
     }
-  } else if (layout === 'mind-map') {
-    const pts = slide.bullets.slice(0, 3);
-    clips.push(
-      makeTextClip({
+    if (hasBottom) {
+      addBottomBanner({
+        clips,
         sceneId,
-        name: 'Mind-Map Title',
-        text: slide.title,
+        warningNote: slide.warningNote,
+        keyTakeaway: slide.keyTakeaway,
         startTime,
         duration,
-        x: cx,
-        y: height * 0.11,
-        width: cw * 0.9,
-        height: height * 0.11,
-        fontSize: fs(60),
-        fontWeight: 700,
-        color: '#0F172A',
-        fontFamily: headingFont,
-        preset: 'slide-in',
-      }),
+        cx,
+        cw,
+        height,
+        bodyFont,
+        fs,
+      });
+    }
+  } else if (layout === 'mind-map') {
+    const pts = slide.bullets.slice(0, 3);
+    addSubjectHeader(headerOpts);
+    clips.push(
       makeSketchClip({
         sceneId,
         name: 'Central Concept Box',
         kind: 'sketch-box',
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.24,
-        y: isPortrait ? height * 0.28 : height * 0.46,
-        width: isPortrait ? cw * 0.72 : cw * 0.34,
-        height: height * 0.18,
-        stroke: '#0F172A',
+        x: isPortrait ? cx : leftPad + cw * 0.22,
+        y: isPortrait ? height * 0.28 : height * 0.45,
+        width: isPortrait ? cw * 0.72 : cw * 0.32,
+        height: height * 0.17,
+        stroke: pal.primary,
         strokeWidth: 4,
         sketchMeta: { seed: 505, doubleStroke: true },
       }),
@@ -1768,11 +1933,11 @@ export function buildClipsForSlidePlan(params: {
         text: slide.highlightTerm || slide.title,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.24,
-        y: isPortrait ? height * 0.28 : height * 0.46,
-        width: isPortrait ? cw * 0.64 : cw * 0.3,
-        height: height * 0.14,
-        fontSize: fs(42),
+        x: isPortrait ? cx : leftPad + cw * 0.22,
+        y: isPortrait ? height * 0.28 : height * 0.45,
+        width: isPortrait ? cw * 0.64 : cw * 0.28,
+        height: height * 0.13,
+        fontSize: fitFontSize(fs(38), slide.highlightTerm || slide.title, 26, fs(24)),
         fontWeight: 700,
         color: '#0F172A',
         fontFamily: headingFont,
@@ -1781,7 +1946,7 @@ export function buildClipsForSlidePlan(params: {
     );
 
     pts.forEach((pt, idx) => {
-      const rowY = isPortrait ? height * (0.45 + idx * 0.12) : height * (0.28 + idx * 0.17);
+      const rowY = isPortrait ? height * (0.43 + idx * 0.11) : height * (0.27 + idx * 0.155);
       const targetX = isPortrait ? cx : leftPad + cw * 0.72;
       if (!isPortrait) {
         clips.push(
@@ -1791,11 +1956,11 @@ export function buildClipsForSlidePlan(params: {
             kind: 'sketch-arrow',
             startTime,
             duration,
-            x: leftPad + cw * 0.47,
+            x: leftPad + cw * 0.44,
             y: rowY,
-            width: cw * 0.1,
-            height: 44,
-            stroke: '#DC2626',
+            width: cw * 0.085,
+            height: 40,
+            stroke: pal.secondary,
             strokeWidth: 4,
             sketchMeta: { seed: 600 + idx, arrowDirection: 'right' },
           }),
@@ -1811,9 +1976,9 @@ export function buildClipsForSlidePlan(params: {
             duration,
             x: targetX,
             y: rowY,
-            width: cw * 0.42,
-            height: fs(48),
-            fill: '#FEF08A',
+            width: cw * 0.43,
+            height: fs(46),
+            fill: pal.highlight,
             preset: 'highlight-wipe',
           }),
         );
@@ -1827,11 +1992,11 @@ export function buildClipsForSlidePlan(params: {
           duration,
           x: targetX,
           y: rowY,
-          width: isPortrait ? cw * 0.86 : cw * 0.42,
-          height: height * 0.13,
-          fontSize: fs(34),
+          width: isPortrait ? cw * 0.86 : cw * 0.44,
+          height: height * 0.12,
+          fontSize: fitFontSize(fs(30), pt, 75, fs(20)),
           fontWeight: 600,
-          color: '#1E3A8A',
+          color: '#0F172A',
           textAlign: 'left',
           fontFamily: bodyFont,
           preset: 'fade-in',
@@ -1847,9 +2012,9 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.64,
-        y: height * 0.82,
+        y: height * 0.795,
         width: isPortrait ? cw * 0.88 : cw * 0.56,
-        height: height * 0.16,
+        height: height * 0.125,
         stroke: '#16A34A',
         strokeWidth: 4,
         sketchMeta: { seed: 699, doubleStroke: true },
@@ -1861,10 +2026,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: isPortrait ? cx : leftPad + cw * 0.64,
-        y: height * 0.82,
+        y: height * 0.795,
         width: isPortrait ? cw * 0.82 : cw * 0.5,
-        height: height * 0.12,
-        fontSize: fs(33),
+        height: height * 0.095,
+        fontSize: fitFontSize(fs(28), slide.keyTakeaway || slide.bullets[slide.bullets.length - 1] || '', 75, fs(20)),
         fontWeight: 700,
         color: '#14532D',
         textAlign: 'left',
@@ -1939,7 +2104,7 @@ export function buildClipsForSlidePlan(params: {
         : slide.bullets.slice(0, 3);
     const correctIdx = Math.min(opts.length - 1, Math.max(0, slide.correctOptionIndex ?? 0));
     const questionText = slide.quizQuestion || slide.title;
-    const optionYs = opts.map((_, i) => height * (0.44 + i * 0.12));
+    const optionYs = opts.map((_, i) => height * (0.43 + i * 0.102));
 
     clips.push(
       makeTextClip({
@@ -1949,10 +2114,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: height * 0.11,
+        y: height * 0.095,
         width: cw * 0.9,
-        height: height * 0.1,
-        fontSize: fs(50),
+        height: height * 0.09,
+        fontSize: fitFontSize(fs(48), slide.title, 40, fs(30)),
         fontWeight: 700,
         color: '#0F172A',
         fontFamily: headingFont,
@@ -1965,10 +2130,10 @@ export function buildClipsForSlidePlan(params: {
         startTime,
         duration,
         x: cx,
-        y: height * 0.25,
+        y: height * 0.24,
         width: cw * 0.88,
-        height: height * 0.14,
-        fontSize: fs(46),
+        height: height * 0.15,
+        fontSize: fitFontSize(fs(40), questionText, 95, fs(24)),
         fontWeight: 700,
         color: '#1D4ED8',
         fontFamily: bodyFont,
@@ -1977,20 +2142,23 @@ export function buildClipsForSlidePlan(params: {
     );
 
     opts.forEach((opt, i) => {
+      const hasLetterPrefix = /^(?:[A-D]|\d)[.)]\s+/i.test(opt);
+      const label = hasLetterPrefix ? opt : `${String.fromCharCode(65 + i)}. ${opt}`;
       clips.push(
         makeTextClip({
           sceneId,
           name: `Quiz Option ${i + 1}`,
-          text: `${i + 1}. ${opt}`,
+          text: label,
           startTime,
           duration,
           x: cx,
           y: optionYs[i],
-          width: cw * 0.74,
-          height: height * 0.09,
-          fontSize: fs(38),
+          width: cw * 0.78,
+          height: height * 0.085,
+          fontSize: fitFontSize(fs(34), label, 72, fs(22)),
           fontWeight: i === correctIdx ? 700 : 500,
           color: '#0F172A',
+          textAlign: 'left',
           fontFamily: bodyFont,
           preset: 'fade-in',
         }),
@@ -2006,8 +2174,8 @@ export function buildClipsForSlidePlan(params: {
         duration,
         x: cx,
         y: optionYs[correctIdx],
-        width: cw * 0.56,
-        height: height * 0.11,
+        width: cw * 0.82,
+        height: height * 0.098,
         stroke: '#DC2626',
         strokeWidth: 5,
         trackId: 'V4',
@@ -2019,18 +2187,18 @@ export function buildClipsForSlidePlan(params: {
         kind: 'stamp',
         startTime,
         duration,
-        x: leftPad + cw * 0.8,
-        y: height * 0.8,
-        width: cw * 0.26,
-        height: height * 0.13,
+        x: leftPad + cw * 0.83,
+        y: height * 0.80,
+        width: cw * 0.24,
+        height: height * 0.11,
         stroke: '#15803D',
         trackId: 'V4',
         preset: 'pop-up',
-        sketchMeta: { seed: 809, stampText: 'CORRECT!', tiltDeg: -12 },
+        sketchMeta: { seed: 809, stampText: 'CORRECT!', tiltDeg: -10 },
       }),
     );
   } else if (layout === 'sticky-recap' || layout === 'summary') {
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
+    addSubjectHeader(headerOpts);
     const cards = slide.bullets.slice(0, 4);
     const tileFills = ['#FEF08A', '#EFF6FF', '#F0FDF4', '#FDF2F8'];
     const tileAccents = [pal.primary, pal.secondary, '#16A34A', '#DB2777'];
@@ -2038,10 +2206,10 @@ export function buildClipsForSlidePlan(params: {
     const cols = isPortrait ? 1 : nCards <= 2 ? nCards : 2;
     const rows = Math.ceil(nCards / cols);
     const hasFooter = Boolean(slide.keyTakeaway || slide.warningNote);
-    const availH = hasFooter ? height * 0.56 : height * 0.67;
-    const topY = height * 0.24;
+    const availH = hasFooter ? height * 0.51 : height * 0.62;
+    const topY = height * 0.22;
     const gapX = cw * 0.035;
-    const gapY = height * 0.03;
+    const gapY = height * 0.028;
     const tileW = (cw * 0.92 - gapX * (cols - 1)) / cols;
     const tileH = (availH - gapY * (rows - 1)) / rows;
     const gridLeft = cx - (tileW * cols + gapX * (cols - 1)) / 2;
@@ -2084,10 +2252,10 @@ export function buildClipsForSlidePlan(params: {
           startTime,
           duration,
           x,
-          y: y + tileH * 0.09,
+          y: y + tileH * 0.1,
           width: tileW * 0.86,
           height: tileH * 0.66,
-          fontSize: fitFontSize(fs(rows >= 2 ? 29 : 34), cardBody, 80, fs(20)),
+          fontSize: fitFontSize(fs(rows >= 2 ? 28 : 33), cardBody, 85, fs(20)),
           fontWeight: 600,
           color: '#0F172A',
           textAlign: 'left',
@@ -2109,22 +2277,12 @@ export function buildClipsForSlidePlan(params: {
       height,
       bodyFont,
       fs,
-      y: height * 0.87,
+      y: height * 0.818,
     });
   } else if (layout === 'outro-cta') {
     addSubjectHeader({
-      clips,
-      sceneId,
+      ...headerOpts,
       title: slide.title || 'Thanks for Watching!',
-      subject: domain,
-      startTime,
-      duration,
-      cx,
-      leftPad,
-      cw,
-      height,
-      headingFont,
-      fs,
     });
 
     const ctaSpecs: Array<{
@@ -2246,70 +2404,96 @@ export function buildClipsForSlidePlan(params: {
       height,
       bodyFont,
       fs,
-      y: height * 0.865,
+      y: height * 0.818,
     });
   } else {
-    // 'explanation' default: study notebook spread with subject header + taped illustration + callout banner
-    addSubjectHeader({ clips, sceneId, title: slide.title, subject: domain, startTime, duration, cx, leftPad, cw, height, headingFont, fs });
-    const illClip = makeIllustrationClip({
-      sceneId,
-      name: 'Topic Illustration',
-      dataUrl: diagramSrc,
-      startTime,
-      duration,
-      x: isPortrait ? cx : leftPad + cw * 0.76,
-      y: isPortrait ? height * 0.35 : height * 0.49,
-      width: isPortrait ? cw * 0.48 : cw * 0.36,
-      height: isPortrait ? height * 0.23 : height * 0.46,
-      preset: 'zoom',
-    });
-    illClip.effects.frameDecoration = 'taped';
+    // 'explanation': progressive per-point study layout with optional verified diagram (never fake clipart!)
+    addSubjectHeader(headerOpts);
+    const hasDiagram = hasVerifiedDiagram && Boolean(verifiedDiagramSrc);
+    const hasBottom = Boolean(slide.warningNote || slide.keyTakeaway);
+    const hasTraps = Boolean(slide.allWarnings && slide.allWarnings.length >= 2);
+    const kvList = slide.keyValuePairs;
 
-    const expBulletText = slide.bullets.map((b) => `• ${b}`).join('\n\n');
-    const expFontSize = fitFontSize(fs(35), expBulletText, 165, fs(23));
-
-    clips.push(
-      illClip,
-      ...(slide.highlightTerm
-        ? [
-            makeSketchClip({
-              sceneId,
-              name: 'Highlight Keyword Badge',
-              kind: 'badge-pill',
-              startTime,
-              duration,
-              x: isPortrait ? cx : leftPad + cw * 0.22,
-              y: isPortrait ? height * 0.48 : height * 0.25,
-              width: Math.min(cw * 0.44, Math.max(fs(210), slide.highlightTerm.length * fs(14))),
-              height: fs(38),
-              fill: pal.highlight,
-              stroke: pal.primary,
-              strokeWidth: 2,
-              preset: 'pop-up',
-              sketchMeta: { seed: 720, badgeText: `KEY: ${slide.highlightTerm}` },
-            }),
-          ]
-        : []),
-      makeTextClip({
+    if (hasDiagram && verifiedDiagramSrc) {
+      const illClip = makeIllustrationClip({
         sceneId,
-        name: 'Explanation Points',
-        text: expBulletText,
+        name: 'Topic Illustration',
+        dataUrl: verifiedDiagramSrc,
         startTime,
         duration,
-        x: isPortrait ? cx : leftPad + cw * 0.29,
-        y: isPortrait ? height * 0.66 : height * 0.54,
-        width: isPortrait ? cw * 0.84 : cw * 0.48,
-        height: isPortrait ? height * 0.28 : height * 0.48,
-        fontSize: expFontSize,
-        fontWeight: 500,
-        color: '#0F172A',
-        textAlign: 'left',
-        fontFamily: bodyFont,
-        preset: 'fade-in',
-      }),
-    );
+        x: isPortrait ? cx : leftPad + cw * 0.76,
+        y: isPortrait ? height * 0.34 : hasBottom ? height * 0.45 : height * 0.49,
+        width: isPortrait ? cw * 0.48 : cw * 0.36,
+        height: isPortrait ? height * 0.22 : hasBottom ? height * 0.42 : height * 0.46,
+        preset: 'zoom',
+      });
+      illClip.effects.frameDecoration = 'taped';
+      clips.push(illClip);
+    }
 
-    if (!isPortrait) {
+    const listW = isPortrait || !hasDiagram ? cw * 0.9 : cw * 0.52;
+    const listX = isPortrait || !hasDiagram ? cx : leftPad + cw * 0.27;
+    const topY = isPortrait && hasDiagram ? height * 0.48 : height * 0.22;
+    const bottomLimit = hasBottom ? height * 0.74 : height * 0.85;
+    const pts = slide.bullets.slice(0, 4);
+    const nPts = Math.max(1, pts.length);
+    const gapY = height * 0.018;
+    const rowH = Math.min(height * 0.145, (bottomLimit - topY - gapY * (nPts - 1)) / nPts);
+
+    pts.forEach((b, idx) => {
+      const y = topY + idx * (rowH + gapY) + rowH / 2;
+      const kv = kvList?.[idx];
+      const isTrapItem = hasTraps || /^(?:warning|trap|caution)[:\s-]/i.test(b);
+      const accent = isTrapItem ? '#DC2626' : idx % 2 === 0 ? pal.primary : pal.secondary;
+      const cardTitle = kv
+        ? kv.term
+        : isTrapItem
+          ? `TRAP / WATCH OUT ${idx + 1}`
+          : `POINT 0${idx + 1}`;
+      const bodyStr = kv ? kv.detail : b.replace(/^(?:Trap\s*\d+\s*\([^)]+\)|Trap\s*\d+)[:\s-]*/i, (m) => `${m} `);
+
+      clips.push(
+        makeSketchClip({
+          sceneId,
+          name: `Bullet Card ${idx + 1}`,
+          kind: isTrapItem ? 'callout-banner' : 'concept-card',
+          startTime,
+          duration,
+          x: listX,
+          y,
+          width: listW,
+          height: rowH,
+          fill: isTrapItem ? '#FEF2F2' : idx % 2 === 0 ? '#FFFFFF' : pal.cardTint,
+          stroke: accent,
+          preset: 'slide-in',
+          sketchMeta: {
+            seed: 730 + idx,
+            accentColor: accent,
+            cardVariant: isTrapItem ? 'warning' : 'default',
+            cardTitle,
+          },
+        }),
+        makeTextClip({
+          sceneId,
+          name: `Bullet Text ${idx + 1}`,
+          text: bodyStr,
+          startTime,
+          duration,
+          x: listX + cw * 0.006,
+          y: y + Math.max(height * 0.012, rowH * 0.12),
+          width: listW * 0.91,
+          height: rowH * 0.68,
+          fontSize: fitFontSize(fs(nPts >= 4 ? 26 : 30), bodyStr, hasDiagram ? 85 : 130, fs(20)),
+          fontWeight: 500,
+          color: isTrapItem ? '#7F1D1D' : '#0F172A',
+          textAlign: 'left',
+          fontFamily: bodyFont,
+          preset: 'fade-in',
+        }),
+      );
+    });
+
+    if (!isPortrait && hasDiagram) {
       clips.push(
         makeSketchClip({
           sceneId,
@@ -2318,9 +2502,9 @@ export function buildClipsForSlidePlan(params: {
           startTime,
           duration,
           x: leftPad + cw * 0.56,
-          y: height * 0.49,
-          width: cw * 0.08,
-          height: 70,
+          y: hasBottom ? height * 0.45 : height * 0.49,
+          width: cw * 0.04,
+          height: 54,
           stroke: pal.secondary,
           strokeWidth: 4,
           sketchMeta: { seed: 414, arrowDirection: 'curved-right' },
@@ -2340,7 +2524,7 @@ export function buildClipsForSlidePlan(params: {
       height,
       bodyFont,
       fs,
-      y: height * 0.865,
+      y: height * 0.818,
     });
   }
 
@@ -2384,6 +2568,9 @@ export function buildProjectFromDeckPlan(params: {
       layoutKind: slide.layoutKind,
       subject: slideSubject,
       intent: slide.intent,
+      sectionGroup: slide.sectionGroup,
+      slideNumber: slide.slideNumber,
+      totalSlides: slide.totalSlides,
       narrationScript: slide.narrationScript,
       narrationPauseAfter: interSlidePauseSec,
       notes: slide.narrationScript,

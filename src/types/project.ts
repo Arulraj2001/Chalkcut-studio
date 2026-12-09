@@ -24,6 +24,11 @@ export type ClipType =
 export type SubjectDomain =
   | 'general'
   | 'computer-science'
+  | 'mathematics'
+  | 'science'
+  | 'history'
+  | 'geography'
+  | 'economics'
   | 'reasoning'
   | 'english'
   | 'data-interpretation'
@@ -336,6 +341,9 @@ export interface Scene {
   layoutKind?: SlideLayoutKind;
   subject?: SubjectDomain;
   intent?: SlideIntent;
+  sectionGroup?: string;
+  slideNumber?: number;
+  totalSlides?: number;
   narrationScript?: string;
   narrationPauseAfter?: number;
   narrationClipId?: string;

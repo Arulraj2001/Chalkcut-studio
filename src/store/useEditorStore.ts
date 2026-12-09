@@ -957,10 +957,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
       for (let idx = 0; idx < syncedScenes.length; idx++) {
         const scene = syncedScenes[idx];
         const origVisuals = baseProject.clips.filter((c) => c.sceneId === scene.id && c.type !== 'audio');
-        const staggeredVisuals = applyStaggeredTimingToClips(origVisuals, scene.startTime, scene.duration);
-        syncedClips.push(...staggeredVisuals);
-
         const nar = narrationByIdx.get(idx);
+        const staggeredVisuals = applyStaggeredTimingToClips(origVisuals, scene.startTime, scene.duration, nar?.segments);
+        syncedClips.push(...staggeredVisuals);
         if (nar) {
           const asset = await get().saveGeneratedAudioAsset(
             nar.blob,

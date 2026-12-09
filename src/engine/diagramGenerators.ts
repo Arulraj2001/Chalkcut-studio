@@ -51,8 +51,8 @@ const DIAGRAM_SVGS: Record<DomainDiagramId, () => string> = {
       <text x="377" y="202" text-anchor="middle" fill="#1E3A8A" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">Registers</text>
       <text x="377" y="224" text-anchor="middle" fill="#1D4ED8" font-family="DM Sans, sans-serif" font-size="12">Fast Cache</text>
 
-      <rect x="200" y="314" width="240" height="72" rx="12" fill="#FFFFFF" stroke="#2563EB" stroke-width="3.5"/>
-      <text x="320" y="348" text-anchor="middle" fill="#1E3A8A" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">PRIMARY MEMORY (RAM / ROM)</text>
+      <rect x="160" y="314" width="320" height="72" rx="12" fill="#FFFFFF" stroke="#2563EB" stroke-width="3.5"/>
+      <text x="320" y="348" text-anchor="middle" fill="#1E3A8A" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">PRIMARY MEMORY (RAM / ROM)</text>
       <text x="320" y="369" text-anchor="middle" fill="#475569" font-family="DM Sans, sans-serif" font-size="13">Data Bus &amp; Address Bus</text>
 
       <rect x="500" y="150" width="112" height="110" rx="14" fill="#FFFFFF" stroke="#0F766E" stroke-width="3.5"/>
@@ -471,13 +471,13 @@ const DIAGRAM_SVGS: Record<DomainDiagramId, () => string> = {
   'economy-flow': () => `
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" fill="none">
       <rect width="640" height="420" rx="20" fill="#F0F9FF" stroke="#0369A1" stroke-width="3"/>
-      <rect x="220" y="48" width="200" height="72" rx="14" fill="#0369A1"/>
-      <text x="320" y="90" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, sans-serif" font-size="19" font-weight="800">RBI &amp; FISCAL POLICY</text>
-      <rect x="64" y="246" width="196" height="86" rx="14" fill="#FFFFFF" stroke="#0369A1" stroke-width="3"/>
-      <text x="162" y="294" text-anchor="middle" fill="#0C4A6E" font-family="Plus Jakarta Sans, sans-serif" font-size="18" font-weight="800">Commercial Banks</text>
-      <rect x="380" y="246" width="196" height="86" rx="14" fill="#FFFFFF" stroke="#059669" stroke-width="3"/>
-      <text x="478" y="294" text-anchor="middle" fill="#065F46" font-family="Plus Jakarta Sans, sans-serif" font-size="18" font-weight="800">GDP Growth &amp; Market</text>
-      <path d="M220 100 L150 240 M420 100 L490 240 M264 290 H374" stroke="#0369A1" stroke-width="4" stroke-dasharray="6 4"/>
+      <rect x="170" y="48" width="300" height="72" rx="14" fill="#0369A1"/>
+      <text x="320" y="90" text-anchor="middle" fill="#FFFFFF" font-family="Plus Jakarta Sans, sans-serif" font-size="17" font-weight="800">RBI &amp; FISCAL POLICY</text>
+      <rect x="44" y="246" width="232" height="86" rx="14" fill="#FFFFFF" stroke="#0369A1" stroke-width="3"/>
+      <text x="160" y="294" text-anchor="middle" fill="#0C4A6E" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">Commercial Banks</text>
+      <rect x="364" y="246" width="232" height="86" rx="14" fill="#FFFFFF" stroke="#059669" stroke-width="3"/>
+      <text x="480" y="294" text-anchor="middle" fill="#065F46" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="800">GDP Growth &amp; Market</text>
+      <path d="M210 120 L150 242 M430 120 L490 242 M280 290 H360" stroke="#0369A1" stroke-width="4" stroke-dasharray="6 4"/>
     </svg>
   `,
 
@@ -571,80 +571,102 @@ export function selectDomainDiagramForSlide(
 ): DomainDiagramId | null {
   const combined = `${title} ${bodyText}`.toLowerCase();
 
-  if (subject === 'computer-science' || /\bcpu\b|\balu\b|\bram\b|\bnetwork\b|\bcyber\b|\bshortcut\b/.test(combined)) {
-    if (/\bcpu\b|\balu\b|\bcontrol unit\b|\borganization\b|\bfetch\b|\bbus\b|\binput\/output\b/.test(combined)) {
+  if (subject === 'computer-science' || /\bcpu\b|\balu\b|\bram\b|\bcyber\b|\bshortcut\b/.test(combined)) {
+    if (/\bcpu\b|\balu\b|\bcontrol unit\b|\bcentral processing\b|\bfetch.?decode\b|\bmotherboard\b|\bcomputer fundamentals\b/.test(combined)) {
       return 'cpu-architecture';
     }
-    if (/\bmemory\b|\bcache\b|\bram\b|\brom\b|\bhierarchy\b|\bback-up\b|\bbackup\b/.test(combined)) {
+    if (/\bmemory hierarchy\b|\bcache\b|\bprimary memory\b|\bsecondary storage\b|\bram\b.*\brom\b/.test(combined)) {
       return 'memory-hierarchy';
     }
-    if (/\bcyber\b|\bvirus\b|\bworm\b|\btrojan\b|\bmalware\b|\bphishing\b|\bhacking\b|\bfirewall\b|\bsecurity\b/.test(combined)) {
+    if (/\bcyber\b|\bvirus\b|\bworm\b|\btrojan\b|\bmalware\b|\bphishing\b|\bransomware\b|\bfirewall\b/.test(combined)) {
       return 'cyber-security';
     }
-    if (/\bnetwork\b|\bprotocol\b|\bhttp\b|\btcp\b|\brouter\b|\binternet\b|\be-?mail\b|\be-banking\b|\bosi\b/.test(combined)) {
+    if (/\bclient.?server\b|\bfirewall\b.*\brouter\b|\bnetwork architecture\b|\be-?banking\b/.test(combined)) {
       return 'network-topology';
     }
-    if (/\bshortcut\b|\bctrl\b|\bwindows\b|\bms word\b|\bms excel\b|\bpowerpoint\b|\boffice\b/.test(combined)) {
+    if (/\bshortcut\b|\bctrl\s*\+|\bms word\b|\bms excel\b|\bpowerpoint\b/.test(combined)) {
       return 'os-shortcuts';
     }
-    return 'cpu-architecture';
+    return null;
   }
 
   if (subject === 'reasoning') {
     if (/\bseries\b|\bmissing number\b|\balpha.?numeric\b|\bsequence\b|\bprogression\b/.test(combined)) {
       return 'number-series-arcs';
     }
-    if (/\bcircle\b|\bcircular\b|\bsquare\b|\bseating\b/.test(combined)) return 'seating-circle';
-    if (/\bfloor\b|\bflat\b|\bpuzzle\b|\bbox\b|\bdesignation\b/.test(combined)) return 'seating-floor';
+    if (/\bcircle\b|\bcircular\b|\bseating\b/.test(combined)) return 'seating-circle';
+    if (/\bfloor\b|\bflat\b|\bpuzzle\b|\bdesignation\b/.test(combined)) return 'seating-floor';
     if (/\bsyllogism\b|\bonly a few\b|\bvenn\b|\bsome a\b|\ball a\b/.test(combined)) return 'syllogism-venn';
     if (/\bblood relation\b|\bpaternal\b|\bmaternal\b|\bgrandfather\b|\bsister\b|\bbrother\b/.test(combined)) {
       return 'blood-relations';
     }
-    if (/\bdirection\b|\bcompass\b|\bnorth\b|\bwalks\b|\bdistance\b/.test(combined)) return 'distance-compass';
-    if (/\border\b|\brank/.test(combined)) return 'ranking-bar';
-    return 'seating-circle';
+    if (/\bdirection\b|\bcompass\b|\bwalks north\b|\bdistance and direction\b/.test(combined)) return 'distance-compass';
+    if (/\border and ranking\b|\brank from\b/.test(combined)) return 'ranking-bar';
+    return null;
   }
 
   if (subject === 'english') {
     if (/\bpreposition\b|\bon\b.*\bunder\b|\bin\b.*\bbetween\b/.test(combined)) return 'prepositions-spatial';
     if (/\btense\b|\bpast\b.*\bfuture\b/.test(combined)) return 'tense-timeline';
     if (/\bsynonym\b|\bantonym\b|\bvocabulary\b|\bword swap\b/.test(combined)) return 'vocab-scale';
-    return 'parts-of-speech-wheel';
+    if (/\bparts of speech\b|\bnoun\b|\bpronoun\b|\bverb\b|\badjective\b|\badverb\b/.test(combined)) {
+      return 'parts-of-speech-wheel';
+    }
+    return null;
   }
 
-  if (subject === 'quantitative') {
-    if (/\bseries\b|\bsequence\b|\bmissing number\b|\bpattern\b/.test(combined)) return 'number-series-arcs';
+  if (subject === 'quantitative' || subject === 'mathematics') {
+    if (/\bnumber series\b|\bmissing number\b|\barithmetic progression\b/.test(combined)) return 'number-series-arcs';
     if (/\bprofit\b|\bloss\b|\bdiscount\b|\bmarked price\b|\bcost price\b/.test(combined)) {
       return 'profit-loss-chain';
     }
-    if (/\bpercent\b|%|\bratio\b|\bproportion\b|\binterest\b|\baverage\b/.test(combined)) {
+    if (/\bpercent|\bfraction|\bratio\b|\bproportion\b/.test(combined)) {
       return 'percentage-ratio-bar';
     }
-    if (/\bquadratic\b|\broots\b|\bequation\b/.test(combined)) return 'quadratic-roots';
-    if (/\bspeed\b|\bdistance\b|\btrain\b|\bboat\b|\bstream\b/.test(combined)) return 'tsd-vector';
-    if (/\bmensuration\b|\bcone\b|\bcylinder\b|\bsphere\b|\bvolume\b|\barea\b/.test(combined)) {
+    if (/\bquadratic\b|\broots\b|\bax²\b|\bax\^2\b/.test(combined)) return 'quadratic-roots';
+    if (/\bspeed\b.*\bdistance\b|\btrain\b|\bboat\b.*\bstream\b|\brelative speed\b/.test(combined)) return 'tsd-vector';
+    if (/\bmensuration\b|\bcone\b|\bcylinder\b|\bsphere\b/.test(combined)) {
       return 'mensuration-solids';
     }
-    return 'percentage-ratio-bar';
+    return null;
   }
 
-  if (subject === 'general-awareness') {
-    if (/\bhistory\b|\bmurya\b|\bmaurya\b|\bmughal\b|\bharappa\b|\bgandhi\b|\b1857\b|\b1947\b|\bdynasty\b|\bancient\b|\bmedieval\b|\bempire\b|\bfreedom\b/.test(combined)) {
-      return 'indian-history-scroll';
-    }
-    if (/\bconstitution\b|\bpolity\b|\bparliament\b|\barticle\b|\bexecutive\b|\bjudiciary\b/.test(combined)) {
-      return 'polity-structure';
-    }
-    if (/\bgeography\b|\bneighbour\b|\bindia\b|\briver\b|\bmonsoon\b|\bmap\b/.test(combined)) {
-      return 'india-geo-map';
-    }
-    if (/\benvironment\b|\becosystem\b|\bclimate\b|\bsanctuary\b|\bplant\b/.test(combined)) {
+  if (subject === 'science') {
+    if (/\becosystem\b|\bproducer\b|\bconsumer\b|\bdecomposer\b|\bfood chain\b|\bnutrient\b/.test(combined)) {
       return 'environment-cycle';
     }
-    if (/\beconom\b|\brbi\b|\bgdp\b|\bbudget\b|\bbank\b/.test(combined)) {
+    return null;
+  }
+
+  if (subject === 'economics') {
+    if (/\brbi\b|\bfiscal\b|\bmonetary\b|\bcommercial bank\b|\bgdp\b/.test(combined)) {
       return 'economy-flow';
     }
-    return 'polity-structure';
+    return null;
+  }
+
+  if (subject === 'history' || subject === 'general-awareness') {
+    if (/\bindian history\b|\bindian national\b|\bmaurya\b|\bmughal\b|\bgandhi\b|\b1857\b|\b1947\b|\bindependence\b/.test(combined)) {
+      return 'indian-history-scroll';
+    }
+    if (/\bconstitution\b|\bpolity\b|\bparliament\b|\blegislature\b|\bexecutive\b|\bjudiciary\b/.test(combined)) {
+      return 'polity-structure';
+    }
+    if (/\bindia\b.*\bgeography\b|\bhimalaya\b|\bpeninsular\b|\bmonsoon\b/.test(combined)) {
+      return 'india-geo-map';
+    }
+    if (/\becosystem\b|\benvironment\b|\bclimate\b/.test(combined)) {
+      return 'environment-cycle';
+    }
+    if (/\beconom\b|\brbi\b|\bgdp\b|\bbudget\b/.test(combined)) {
+      return 'economy-flow';
+    }
+    return null;
+  }
+
+  if (subject === 'geography') {
+    if (/\bindia\b|\bhimalaya\b|\bmonsoon\b|\bpeninsular\b/.test(combined)) return 'india-geo-map';
+    return null;
   }
 
   return null;
