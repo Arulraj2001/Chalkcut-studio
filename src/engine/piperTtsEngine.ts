@@ -14,7 +14,11 @@ import {
 } from './indicTinyTtsEngine';
 import { fetchBlobWithProgress, getPiperOpfsDir, readOpfsBlob, writeOpfsBlob } from './opfsStorage';
 import { buildProsodicBeats } from './ttsTextNormalizer';
-import { getMasteringProfileForVoice, masterNarrationPcm } from './voiceMasteringDsp';
+import {
+  applyProsodicPitchContour,
+  getMasteringProfileForVoice,
+  masterNarrationPcm,
+} from './voiceMasteringDsp';
 import type { TtsTimedSegment } from '../types/project';
 
 export type VoiceGender = 'female' | 'male';
@@ -85,8 +89,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 73,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Kore',
     sampleSentence: 'Namaste students! Today we will learn this concept clearly step by step.',
     notes: 'Authentic Indian-English female speaker (VCTK p248). Shares one 73 MB ONNX file with Vikram Male.',
@@ -104,8 +108,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 73,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Aoede',
     sampleSentence: 'Let us carefully review the key formula and solved example together.',
     notes: 'Natural Hindi-L1 Indian English female teacher voice (L2-ARCTIC SVBI). Clear Indian syllable cadence.',
@@ -123,8 +127,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 73,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Leda',
     sampleSentence: 'Notice the difference between both statements before choosing the correct option.',
     notes: 'Measured Indian-English female classroom voice (L2-ARCTIC TNI). Shares one model with Ananya, Arjun & Rohan.',
@@ -190,8 +194,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 60,
     piperSupported: true,
-    noiseScaleOverride: 0.48,
-    noiseWOverride: 0.44,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.62,
     geminiVoiceName: 'Orus',
     sampleSentence: 'Welcome back to class! Focus carefully on the highlighted steps.',
     notes: 'Clear, steady male instructor voice for long lessons.',
@@ -209,8 +213,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 60,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.42,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Charon',
     sampleSentence: 'In this section, we compare core formulas and problem shortcuts.',
     notes: 'Deep documentary-style US male voice (~93 Hz).',
@@ -228,8 +232,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 60,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Puck',
     sampleSentence: 'Let us test our understanding with a quick practice question.',
     notes: 'Higher-pitched conversational US male voice (~162 Hz); pick Joe or HFC Male for a deeper baritone.',
@@ -247,8 +251,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 60,
     piperSupported: true,
-    noiseScaleOverride: 0.48,
-    noiseWOverride: 0.42,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Orus',
     sampleSentence: 'Hello students! Let us solve this reasoning and aptitude problem cleanly.',
     notes: 'Natural Indian-English accent tailored for competitive exam coaching (~111 Hz).',
@@ -266,8 +270,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 73,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Charon',
     sampleSentence: 'Welcome back to class! Let us crack this exam question with a fast shortcut.',
     notes: 'Authentic Indian-English male narrator (VCTK p251). Shares the VCTK ONNX file with Priya Female.',
@@ -285,8 +289,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 73,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Orus',
     sampleSentence: 'First, identify the given values and apply the ratio formula directly.',
     notes: 'Clear Hindi-L1 Indian English male coaching voice (L2-ARCTIC RRBI). Easy for Indian students to follow.',
@@ -304,8 +308,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 73,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Fenrir',
     sampleSentence: 'Pay close attention to this rule so you never lose marks on tricky options.',
     notes: 'Steady Indian-English male educator voice (L2-ARCTIC ASI). Shares L2-ARCTIC weights with Arjun, Ananya & Kavya.',
@@ -323,8 +327,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 60,
     piperSupported: true,
-    noiseScaleOverride: 0.46,
-    noiseWOverride: 0.40,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Fenrir',
     sampleSentence: 'Today we examine historical milestones along this timeline.',
     notes: 'Measured British male narrator (~100 Hz).',
@@ -364,8 +368,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 61,
     piperSupported: true,
-    noiseScaleOverride: 0.48,
-    noiseWOverride: 0.42,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     lengthScaleOverride: 1.04,
     geminiVoiceName: 'Charon',
     sampleSentence: 'नमस्ते विद्यार्थियों, आज के पाठ में आपका स्वागत है।',
@@ -424,8 +428,8 @@ export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
     quality: 'medium',
     estimatedSizeMb: 61,
     piperSupported: true,
-    noiseScaleOverride: 0.48,
-    noiseWOverride: 0.42,
+    noiseScaleOverride: 0.60,
+    noiseWOverride: 0.60,
     geminiVoiceName: 'Kore',
     sampleSentence: 'नमस्ते, इस अध्याय के मुख्य बिंदुओं को ध्यान से देखें।',
     notes: 'Clear native Hindi female neural ONNX model stored in OPFS.',
@@ -1035,7 +1039,8 @@ async function synthesizeWithIndicTinyOnnx(
       beatStartSec,
     );
     segments.push(...aligned);
-    const padded = appendEmphasisAndPause(res.samples, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate);
+    const contoured = applyProsodicPitchContour(res.samples, sampleRate, beat.pitchContour ?? 'neutral');
+    const padded = appendEmphasisAndPause(contoured, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate);
     pcms.push(padded);
     sampleCursor += padded.length;
   }
@@ -1079,9 +1084,9 @@ async function synthesizeWithPiperOnnx(
   const speakerCount = Object.keys(config.speaker_id_map ?? {}).length;
   const safeSpeakerId = speakerCount > 0 ? Math.min(speakerCount - 1, Math.max(0, spec.speakerId)) : 0;
 
-  const noiseScale = spec.noiseScaleOverride ?? Math.min(config.inference.noise_scale, 0.52);
+  const baseNoiseScale = Math.max(0.56, spec.noiseScaleOverride ?? Math.min(config.inference.noise_scale ?? 0.667, 0.65));
   const baseLengthScale = spec.lengthScaleOverride ?? config.inference.length_scale ?? 1.0;
-  const noiseW = spec.noiseWOverride ?? Math.min(config.inference.noise_w, 0.45);
+  const baseNoiseW = Math.max(0.56, spec.noiseWOverride ?? Math.min(config.inference.noise_w ?? 0.8, 0.66));
 
   for (let i = 0; i < beats.length; i++) {
     const beat = beats[i];
@@ -1093,8 +1098,10 @@ async function synthesizeWithPiperOnnx(
     const phonemeIds = await phonemizeChunk(factory, config.espeak.voice, beat.text);
     if (phonemeIds.length === 0) continue;
 
-    // Native VITS duration control inside ONNX (zero phase-vocoder metallic artifacts!)
+    // Native VITS duration + expressiveness modulation inside ONNX (prosody inflection per role)
     const beatLengthScale = baseLengthScale / (safeSpeed * beat.speedMultiplier);
+    const beatNoiseScale = Math.min(0.80, Math.max(0.50, baseNoiseScale + (beat.noiseScaleDelta ?? 0)));
+    const beatNoiseW = Math.min(0.85, Math.max(0.48, baseNoiseW + (beat.noiseWDelta ?? 0)));
 
     const feeds: Record<string, ort.Tensor> = {
       input: new ort.Tensor(
@@ -1105,7 +1112,7 @@ async function synthesizeWithPiperOnnx(
       input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
       scales: new ort.Tensor(
         'float32',
-        new Float32Array([noiseScale, beatLengthScale, noiseW]),
+        new Float32Array([beatNoiseScale, beatLengthScale, beatNoiseW]),
         [3],
       ),
     };
@@ -1117,15 +1124,16 @@ async function synthesizeWithPiperOnnx(
     const result = await session.run(feeds);
     const out = result.output;
     const rawData = new Float32Array(out.data as Float32Array);
+    const contouredData = applyProsodicPitchContour(rawData, sampleRate, beat.pitchContour ?? 'neutral');
     const beatStartSec = sampleCursor / sampleRate;
     const aligned = buildEnergyAlignedSegmentsFromPcm(
-      rawData,
+      contouredData,
       sampleRate,
       beat.displayText || beat.text,
       beatStartSec,
     );
     segments.push(...aligned);
-    const padded = appendEmphasisAndPause(rawData, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate);
+    const padded = appendEmphasisAndPause(contouredData, beat.emphasisGainDb, beat.pauseAfterMs, sampleRate);
     pcms.push(padded);
     sampleCursor += padded.length;
   }
@@ -1223,6 +1231,36 @@ export async function measureWavBlobDuration(blob: Blob): Promise<number> {
   }
 }
 
+export type NarrationEmotionHint =
+  | 'intro'
+  | 'concept'
+  | 'formula'
+  | 'warning'
+  | 'quiz'
+  | 'summary'
+  | 'outro';
+
+function buildCloudToneDirection(gender: VoiceGender, emotionHint?: NarrationEmotionHint): string {
+  const persona = gender === 'male' ? 'male classroom mentor' : 'female classroom mentor';
+  const base = `Speak like an engaging, warm, human ${persona} teaching live in class—never flat or robotic. Use natural pitch variation, genuine conversational emotion, clear breath pauses at commas/colons/dashes, rising curiosity on questions, and vocal warmth on key takeaways.`;
+  switch (emotionHint) {
+    case 'intro':
+      return `${base} Delivery: Enthusiastic, welcoming energy that hooks the learner right away:`;
+    case 'formula':
+      return `${base} Delivery: Deliberate, crystal-clear articulation; slow slightly on symbols and pause cleanly between equation steps:`;
+    case 'warning':
+      return `${base} Delivery: Alert, emphatic, slightly lower-pitched cautionary tone when pointing out traps or mistakes:`;
+    case 'quiz':
+      return `${base} Delivery: Curious, interactive quizmaster tone; pause slightly before revealing the answer and celebrate the explanation:`;
+    case 'summary':
+      return `${base} Delivery: Crisp, motivating rapid-recap energy tying all takeaways together:`;
+    case 'outro':
+      return `${base} Delivery: Grateful, friendly, encouraging closing sign-off:`;
+    default:
+      return `${base} Delivery: Natural, expressive step-by-step teaching rhythm:`;
+  }
+}
+
 export async function generatePiperNarration(
   text: string,
   voiceId: string,
@@ -1231,6 +1269,7 @@ export async function generatePiperNarration(
     speakingSpeed?: number;
     cloudApiKey?: string;
     cloudVoiceName?: string;
+    emotionHint?: NarrationEmotionHint;
   },
 ): Promise<{
   blob: Blob;
@@ -1249,13 +1288,10 @@ export async function generatePiperNarration(
   // Optional Cloud Multilingual TTS when user supplies Gemini API key
   if (options?.cloudApiKey?.trim()) {
     try {
-      onProgress?.({ phase: 'synthesizing', percent: 25, message: 'Synthesizing cloud voiceover via Gemini TTS...' });
+      onProgress?.({ phase: 'synthesizing', percent: 25, message: 'Synthesizing expressive voiceover via Gemini TTS...' });
       const ai = new GoogleGenAI({ apiKey: options.cloudApiKey.trim() });
       const persona = options.cloudVoiceName || spec.geminiVoiceName || (spec.gender === 'male' ? 'Charon' : 'Kore');
-      const toneDirection =
-        spec.gender === 'male'
-          ? 'Speak naturally in a clear, warm, confident male teacher voice with natural emphasis and crisp pacing:'
-          : 'Speak naturally in a clear, warm, articulate female teacher voice with natural emphasis and crisp pacing:';
+      const toneDirection = buildCloudToneDirection(spec.gender, options.emotionHint);
       const resp = await ai.models.generateContent({
         model: 'gemini-2.5-flash-preview-tts',
         contents: [{ parts: [{ text: `${toneDirection}\n${cleanText}` }] }],

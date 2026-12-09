@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
+  FileText,
   Film,
   Layers,
   Loader2,
   ShieldCheck,
+  Sparkles,
   Terminal,
   X,
   Zap,
@@ -29,6 +32,12 @@ import {
 import { formatDurationShort, getProjectDuration, secondsToFrames } from '../../engine/timelineMath';
 import { buildTimedCaptionsForProject, exportCaptionsToSrt } from '../../engine/captionEngine';
 import { planFastRenderSlices } from '../../engine/fastCanvasExporter';
+import {
+  enhanceExportMetadataWithGemini,
+  formatExportMetadataBundleText,
+  generateExportVideoMetadata,
+  type ExportVideoMetadata,
+} from '../../engine/exportMetadataBuilder';
 import { checkProjectSlideQuality } from '../../engine/slideQualityChecker';
 import { useEditorStore } from '../../store/useEditorStore';
 
@@ -81,6 +90,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
   const [chapterFiles, setChapterFiles] = useState<
     Array<{ label: string; url: string; fileName: string; sizeMb: string; engineUsed?: string; fallbackReason?: string }>
   >([]);
+  const [publishMeta, setPublishMeta] = useState<ExportVideoMetadata | null>(null);
+  const [selectedTitleIdx, setSelectedTitleIdx] = useState(0);
+  const [editableTitle, setEditableTitle] = useState('');
+  const [editableDescription, setEditableDescription] = useState('');
+  const [editableTagsCsv, setEditableTagsCsv] = useState('');
+  const [copiedField, setCopiedField] = useState<'title' | 'description' | 'tags' | 'all' | null>(null);
+  const [enhancingMeta, setEnhancingMeta] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const outputUrlRef = useRef<string | null>(null);
@@ -118,6 +134,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
       chapterUrlsRef.current = [];
       setOutputFile(null);
       setChapterFiles([]);
+      setPublishMeta(null);
+      setCopiedField(null);
       setProgress(null);
       setExportError(null);
       renderedVersionRef.current = null;
@@ -177,6 +195,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
     chapterUrlsRef.current = [];
     setChapterFiles([]);
     setOutputFile(null);
+    setPublishMeta(null);
+    setCopiedField(null);
     setIsRendering(true);
 
     const controller = new AbortController();
@@ -212,6 +232,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
         chapterUrlsRef.current = built.map((b) => b.url);
         renderedVersionRef.current = project.updatedAt;
         setChapterFiles(built);
+        const generatedMeta = generateExportVideoMetadata(project);
+        setPublishMeta(generatedMeta);
+        setSelectedTitleIdx(0);
+        setEditableTitle(generatedMeta.titles[0] ?? project.name);
+        setEditableDescription(generatedMeta.description);
+        setEditableTagsCsv(generatedMeta.tagsCsv);
         pushToast('success', `Rendered ${built.length} chapter parts locally.`);
       } else {
         const result = await renderProjectInBrowser({
@@ -237,6 +263,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
           engineUsed: result.engineUsed,
           fallbackReason: result.fallbackReason,
         });
+        const generatedMeta = generateExportVideoMetadata(project);
+        setPublishMeta(generatedMeta);
+        setSelectedTitleIdx(0);
+        setEditableTitle(generatedMeta.titles[0] ?? project.name);
+        setEditableDescription(generatedMeta.description);
+        setEditableTagsCsv(generatedMeta.tagsCsv);
         pushToast('success', `Video rendered locally (${(result.blob.size / (1024 * 1024)).toFixed(2)} MB).`);
       }
     } catch (err) {
@@ -263,6 +295,75 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
     a.click();
   };
 
+  const copyPublishField = async (field: 'title' | 'description' | 'tags' | 'all') => {
+    const value =
+      field === 'title'
+        ? editableTitle
+        : field === 'description'
+          ? editableDescription
+          : field === 'tags'
+            ? editableTagsCsv
+            : `TITLE:\n${editableTitle}\n\nDESCRIPTION:\n${editableDescription}\n\nTAGS:\n${editableTagsCsv}`;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 1800);
+      pushToast('success', `Copied ${field === 'all' ? 'Title, Description & Tags' : field} to clipboard.`);
+    } catch {
+      pushToast('error', 'Clipboard copy failed in this browser context.');
+    }
+  };
+
+  const downloadPublishBundle = () => {
+    if (!publishMeta) return;
+    const currentMeta: ExportVideoMetadata = {
+      ...publishMeta,
+      titles: [editableTitle, ...publishMeta.titles.filter((t) => t !== editableTitle)],
+      description: editableDescription,
+      tagsCsv: editableTagsCsv,
+      tags: editableTagsCsv.split(',').map((t) => t.trim()).filter(Boolean),
+    };
+    const blob = new Blob([formatExportMetadataBundleText(currentMeta)], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}_youtube_info.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const handleEnhanceMetadataWithAi = async () => {
+    if (!publishMeta || enhancingMeta) return;
+    let storedKey = '';
+    try {
+      storedKey = localStorage.getItem('chalkcut_optional_gemini_key') ?? '';
+    } catch {
+      storedKey = '';
+    }
+    if (!storedKey.trim()) {
+      pushToast('info', 'Add your optional Gemini API key in Create from Text first to enable AI SEO polish.');
+      return;
+    }
+    setEnhancingMeta(true);
+    try {
+      const upgraded = await enhanceExportMetadataWithGemini({
+        project,
+        draft: publishMeta,
+        apiKey: storedKey,
+      });
+      setPublishMeta(upgraded);
+      setSelectedTitleIdx(0);
+      setEditableTitle(upgraded.titles[0] ?? editableTitle);
+      setEditableDescription(upgraded.description);
+      setEditableTagsCsv(upgraded.tagsCsv);
+      pushToast('success', 'Titles, description & tags enhanced with Gemini SEO.');
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to enhance metadata.');
+    } finally {
+      setEnhancingMeta(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -270,7 +371,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
       aria-labelledby="export-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto"
     >
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-xl my-auto">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-xl my-auto">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-2.5">
             <Film className="h-5 w-5 text-blue-600" />
@@ -653,6 +754,142 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
                     </span>
                   </a>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Post-Export Publish Kit: Title, Description (Chapters) & Tags */}
+          {publishMeta && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-900">
+                    YouTube Publish Kit — Title, Description &amp; Tags
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Includes {publishMeta.chapters.length} auto-generated chapter timestamps ({publishMeta.tagsCsv.length}/500 tag chars)
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={enhancingMeta}
+                    onClick={handleEnhanceMetadataWithAi}
+                    className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+                  >
+                    {enhancingMeta ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                    <span>{publishMeta.aiEnhanced ? 'AI Polished' : 'Polish w/ AI'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyPublishField('all')}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+                  >
+                    {copiedField === 'all' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedField === 'all' ? 'Copied' : 'Copy All'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadPublishBundle}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>.TXT</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Suggested Titles + Input */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="export-yt-title" className="text-[11px] font-semibold text-slate-700">
+                    Video Title ({editableTitle.length}/100)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void copyPublishField('title')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                  >
+                    {copiedField === 'title' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedField === 'title' ? 'Copied' : 'Copy Title'}</span>
+                  </button>
+                </div>
+                {publishMeta.titles.length > 1 && (
+                  <div className="flex flex-wrap gap-1">
+                    {publishMeta.titles.map((titleOpt, idx) => (
+                      <button
+                        key={titleOpt}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTitleIdx(idx);
+                          setEditableTitle(titleOpt);
+                        }}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                          selectedTitleIdx === idx
+                            ? 'border-blue-500 bg-blue-50 text-blue-900'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Option {idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <input
+                  id="export-yt-title"
+                  type="text"
+                  value={editableTitle}
+                  onChange={(e) => setEditableTitle(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              {/* Description + Timestamps */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="export-yt-description" className="text-[11px] font-semibold text-slate-700">
+                    Description &amp; Chapter Timestamps
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void copyPublishField('description')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                  >
+                    {copiedField === 'description' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedField === 'description' ? 'Copied' : 'Copy Description'}</span>
+                  </button>
+                </div>
+                <textarea
+                  id="export-yt-description"
+                  rows={6}
+                  value={editableDescription}
+                  onChange={(e) => setEditableDescription(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              {/* Tags */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="export-yt-tags" className="text-[11px] font-semibold text-slate-700">
+                    Video Tags ({editableTagsCsv.length}/500 chars)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void copyPublishField('tags')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                  >
+                    {copiedField === 'tags' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedField === 'tags' ? 'Copied' : 'Copy Tags'}</span>
+                  </button>
+                </div>
+                <textarea
+                  id="export-yt-tags"
+                  rows={2}
+                  value={editableTagsCsv}
+                  onChange={(e) => setEditableTagsCsv(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
               </div>
             </div>
           )}

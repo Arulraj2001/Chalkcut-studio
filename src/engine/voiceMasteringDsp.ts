@@ -158,23 +158,59 @@ function estimateYinPitchPeriod(
  *    spaced by `T_syn = T_in / effectiveRatio` over the exact same time span.
  *  - Avoids phase-doubling artifacts and keeps deep voices (already below ceiling with ratio=1) untouched.
  */
+export type ProsodicPitchContour =
+  | 'neutral'
+  | 'question-rise'
+  | 'hook-lift'
+  | 'emphasis-arch'
+  | 'warning-drop'
+  | 'list-step'
+  | 'clause-continue';
+
+function contourMultiplier(contour: ProsodicPitchContour, progress: number): number {
+  const u = Math.max(0, Math.min(1, progress));
+  switch (contour) {
+    case 'question-rise':
+      return u < 0.58 ? 1.0 - 0.015 * u : 0.991 + 0.125 * ((u - 0.58) / 0.42);
+    case 'hook-lift':
+      return u < 0.35 ? 1.06 - 0.02 * u : 1.053 - 0.065 * ((u - 0.35) / 0.65);
+    case 'emphasis-arch':
+      return 1.0 + 0.055 * Math.sin(Math.PI * u);
+    case 'warning-drop':
+      return 0.975 - 0.04 * u;
+    case 'list-step':
+      return 1.025 - 0.04 * u;
+    case 'clause-continue':
+      return u > 0.65 ? 1.0 + 0.042 * ((u - 0.65) / 0.35) : 1.0;
+    case 'neutral':
+    default:
+      return 1.0;
+  }
+}
+
+/**
+ * Duration-locked TD-PSOLA pitch/formant shaper (supports static shift, F0 ceiling,
+ * and expressive time-varying prosodic intonation curves).
+ */
 function applyMaleFormantAndPitchGuard(
   input: Float32Array,
   sampleRate: number,
   pitchShiftRatio: number,
   formantShiftRatio: number,
   pitchCeilingHz?: number,
+  contour: ProsodicPitchContour = 'neutral',
 ): Float32Array {
   const hasGlobalPitch = Math.abs(pitchShiftRatio - 1) > 0.015;
   const hasFormant = Math.abs(formantShiftRatio - 1) > 0.015;
   const hasCeiling = typeof pitchCeilingHz === 'number' && pitchCeilingHz > 85;
-  if (!hasGlobalPitch && !hasFormant && !hasCeiling) return input;
+  const hasContour = contour !== 'neutral';
+  if (!hasGlobalPitch && !hasFormant && !hasCeiling && !hasContour) return input;
 
   // Compute YIN period grid at 10ms resolution
   const gridStep = Math.round(sampleRate * 0.01);
   const gridLen = Math.ceil(input.length / gridStep);
   const periods = new Array<number | null>(gridLen).fill(null);
-  let anyActiveWarp = hasGlobalPitch || hasFormant;
+  let anyActiveWarp = hasGlobalPitch || hasFormant || hasContour;
 
   for (let g = 0; g < gridLen; g++) {
     const p = estimateYinPitchPeriod(input, g * gridStep, sampleRate);
@@ -212,7 +248,7 @@ function applyMaleFormantAndPitchGuard(
     const segEnd = Math.min(input.length, g * gridStep);
 
     // Check whether this specific island actually needs pitch/formant modification
-    let needsIslandWarp = hasGlobalPitch || hasFormant;
+    let needsIslandWarp = hasGlobalPitch || hasFormant || hasContour;
     if (!needsIslandWarp && hasCeiling) {
       for (let k = startGrid; k < g; k++) {
         const pk = periods[k];
@@ -260,7 +296,8 @@ function applyMaleFormantAndPitchGuard(
       const origP = anaPeriods[anaIdx];
       const origF0 = sampleRate / origP;
 
-      let targetF0 = origF0 * pitchShiftRatio;
+      const localContour = hasContour ? contourMultiplier(contour, sp / Math.max(1, input.length - 1)) : 1.0;
+      let targetF0 = origF0 * pitchShiftRatio * localContour;
       if (hasCeiling && targetF0 > pitchCeilingHz!) {
         targetF0 = pitchCeilingHz! - Math.min(14, (targetF0 - pitchCeilingHz!) * 0.3);
       }
@@ -290,6 +327,22 @@ function applyMaleFormantAndPitchGuard(
     out[i] = norm[i] > 0.02 ? out[i] / norm[i] : input[i];
   }
   return out;
+}
+
+/**
+ * Applies natural pitch-contour inflection per prosodic beat (rising tails on questions,
+ * warm melodic arc on hooks/emphasis, grounded drop on warnings, continuation lift on commas)
+ * while keeping utterance duration 100% locked.
+ */
+export function applyProsodicPitchContour(
+  samples: Float32Array,
+  sampleRate: number,
+  contour: ProsodicPitchContour,
+): Float32Array {
+  if (contour === 'neutral' || samples.length < Math.round(sampleRate * 0.08)) {
+    return samples;
+  }
+  return applyMaleFormantAndPitchGuard(samples, sampleRate, 1.0, 1.0, undefined, contour);
 }
 
 /**

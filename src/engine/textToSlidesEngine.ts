@@ -323,57 +323,59 @@ function buildTeacherNarration(params: {
     return `${isLast ? 'இறுதியாக, முக்கிய குறிப்புகளை நினைவுகூர்வோம்.' : 'அடுத்ததாக,'} ${title}. ${body}. ${keyTakeaway ?? ''}`.trim();
   }
 
-  // English explanatory teacher / documentary / revision narration (natural phrasing + keyword emphasis)
+  // English explanatory teacher / documentary / revision narration (expressive cadence, rhetorical hooks & emphasis)
   const focusTerm = highlightTerm ? `**${highlightTerm}**` : `**${title.replace(/\s*\(\d+\/\d+\)$/, '')}**`;
+  const cleanTitle = title.replace(/\s*\(\d+\/\d+\)$/, '');
   const defaultEnIntro =
     style === 'documentary'
-      ? `Welcome${ch ? ` to ${ch}` : ''}! Let's begin our deep dive into ${title}.`
+      ? `Welcome${ch ? ` to ${ch}` : ''}! Today, let's take a fascinating deep dive into **${cleanTitle}**.`
       : style === 'revision'
-        ? `Welcome${ch ? ` back to ${ch}` : ''}! Let's quickly master ${title}.`
-        : `Welcome${ch ? ` to ${ch}` : ''} to this lesson on ${title}. Let's break down every concept clearly.`;
+        ? `Welcome${ch ? ` back to ${ch}` : ''}! Ready to master **${cleanTitle}** cleanly? Let's begin!`
+        : `Welcome${ch ? ` to ${ch}` : ''} — let's explore **${cleanTitle}** together, step by step!`;
   const opener = isFirst
     ? welcomeGreeting?.trim() || defaultEnIntro
     : isLast
-      ? `To wrap everything up, let's review **${title}**.`
+      ? `To bring everything together, let's recap **${cleanTitle}**!`
       : intent === 'comparison'
-        ? `Let's compare the key differences in **${title}**.`
+        ? `Notice this key contrast in **${cleanTitle}**: how do these actually differ?`
         : intent === 'formula'
-          ? `Look closely at the formula and steps for **${title}**.`
+          ? `Pay close attention here! Look closely at the formula and steps for **${cleanTitle}** — every term matters.`
           : intent === 'diagram-explanation'
-            ? `Follow the visual diagram for **${title}** on screen.`
+            ? `Look at the diagram for **${cleanTitle}** on screen — see how each part connects!`
             : intent === 'definition'
-              ? `Here is the core idea behind ${focusTerm}.`
+              ? `So what is ${focusTerm}? Let's break down the core idea cleanly.`
               : index % 2 === 1
-                ? `Next, let's understand ${title} clearly.`
-                : `Moving forward, notice how ${title} works in practice.`;
+                ? `Now, let's dive into **${cleanTitle}** — notice how every piece fits together!`
+                : `Moving right along — why does **${cleanTitle}** work this way in practice?`;
 
   if (quizQuestion && quizOptions && quizOptions.length > 0) {
     const ans = quizOptions[correctOptionIndex ?? 0] ?? quizOptions[0];
-    return `${opener} ${quizQuestion} Pause and examine the choices on screen. Notice that the correct answer is **${ans}**.${keyTakeaway ? ` Keep this tip in mind: ${keyTakeaway}.` : ''}`;
+    return `${opener} ${quizQuestion} Pause right here, and inspect each choice carefully! Ready? Notice that the correct answer is **${ans}**.${keyTakeaway ? ` Quick memory tip: **${keyTakeaway}**!` : ''}`;
   }
 
   const cleanList = bullets.map((b) => b.replace(/\*\*/g, '').trim()).filter(Boolean);
   let bodyFlow = '';
   if (intent === 'process' && cleanList.length >= 2) {
-    bodyFlow = `Start with ${cleanList[0]}. From there, it leads directly into ${cleanList.slice(1).join(', followed by ')}.`;
+    bodyFlow = `First, start with ${cleanList[0]}. From there — it leads directly into ${cleanList.slice(1).join('; next, ')}.`;
   } else if (intent === 'comparison' && cleanList.length >= 2) {
-    bodyFlow = `On one side, ${cleanList[0]}. In contrast, ${cleanList[1]}${cleanList.length > 2 ? `. Also notice: ${cleanList.slice(2).join(' ')}` : ''}.`;
+    bodyFlow = `On one side: ${cleanList[0]}. In contrast — ${cleanList[1]}${cleanList.length > 2 ? `. Also watch closely: ${cleanList.slice(2).join(' ')}` : ''}.`;
   } else if (intent === 'definition' && cleanList.length >= 1) {
-    bodyFlow = `${cleanList[0]}${cleanList.length > 1 ? `. For example, ${cleanList.slice(1).join(' ')}` : ''}.`;
+    bodyFlow = `${cleanList[0]}${cleanList.length > 1 ? ` — for example, ${cleanList.slice(1).join(' ')}` : ''}.`;
   } else {
     bodyFlow = cleanList
       .map((b, idx) => {
         if (idx === 0) return b;
         if (idx === 1) return `Even more importantly, ${b.charAt(0).toLowerCase() + b.slice(1)}`;
-        return `In addition, ${b.charAt(0).toLowerCase() + b.slice(1)}`;
+        if (idx === 2) return `Keep in mind as well — ${b.charAt(0).toLowerCase() + b.slice(1)}`;
+        return `Finally, notice that ${b.charAt(0).toLowerCase() + b.slice(1)}`;
       })
       .join(' ');
   }
 
   const extra = [
     bodyFlow,
-    keyTakeaway ? `Exam takeaway: **${keyTakeaway}**.` : '',
-    warningNote ? `Watch out for this trap: **${warningNote}**.` : '',
+    keyTakeaway ? `Key takeaway: **${keyTakeaway}**!` : '',
+    warningNote ? `Watch out for this exam trap: **${warningNote}**!` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -1063,7 +1065,7 @@ STRICT RULES:
 2. Divide logically into bite-sized slides (max 3-4 crisp bullets per slide, under 20 words per bullet, zero overcrowding).
 3. Vary layoutKind across consecutive slides according to pedagogical intent using:
    "title", "definition", "explanation", "steps-flow", "formula-board", "chart-insight", "diagram-focal", "timeline-track", "sentence-breakdown", "before-after", "grid-puzzle", "worked-example", "qa-card", "sketch-table", "quiz-circle", "mind-map", "summary".
-4. Write narrationScript in ${languageLabel} as a ${styleDesc}. Expand on bullet points naturally instead of reading them word-for-word, and include smooth topic transitions.
+4. Write narrationScript in ${languageLabel} as an expressive live classroom teacher (${styleDesc}). Never write flat robotic bullet lists—use natural rhetorical questions ("?"), conversational emphasis ("**key term**"), vivid contrast ("—"), and natural punctuation pauses (",", ":", "!") so the voiceover sounds engaging and human.
 5. For table slides, populate tableRows (2-5 rows, 2-4 columns) preserving exact headers. For quiz/qa slides, populate quizQuestion, quizOptions (3-4 items), and correctOptionIndex.
 6. For illustrationId, pick the closest from: ill_cpu, ill_network, ill_shield, ill_grammar, ill_compass, ill_venn, ill_formula, ill_polity, ill_timeline, ill_atom, ill_leaf, ill_triangle, ill_chart, ill_globe, ill_lightbulb, ill_book, ill_check.
 

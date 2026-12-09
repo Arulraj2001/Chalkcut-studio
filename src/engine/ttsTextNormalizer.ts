@@ -5,8 +5,16 @@
  */
 
 import type { VoiceLangGroup } from './piperTtsEngine';
+import type { ProsodicPitchContour } from './voiceMasteringDsp';
 
-export type ProsodyBeatRole = 'heading' | 'emphasis' | 'warning' | 'question' | 'list-item' | 'normal';
+export type ProsodyBeatRole =
+  | 'heading'
+  | 'emphasis'
+  | 'warning'
+  | 'question'
+  | 'exclamation'
+  | 'list-item'
+  | 'normal';
 
 export interface ProsodicBeat {
   text: string;
@@ -19,6 +27,11 @@ export interface ProsodicBeat {
   emphasisGainDb: number;
   /** Natural breath pause (ms) appended cleanly after this beat. */
   pauseAfterMs: number;
+  /** Expressive VITS inflection modulation offsets. */
+  noiseScaleDelta?: number;
+  noiseWDelta?: number;
+  /** Duration-locked pitch contour applied cleanly per beat. */
+  pitchContour?: ProsodicPitchContour;
 }
 
 const COMMON_ACRONYMS = new Set([
@@ -199,9 +212,49 @@ function normalizeTokensForLanguage(raw: string, lang: VoiceLangGroup): string {
 }
 
 /**
+ * Splits a sentence cleanly on clause punctuation (semicolons, colons, em-dashes, and substantial commas)
+ * while keeping short connectors and numeric commas (1,000) intact, so TTS pauses feel human.
+ */
+function splitByExpressivePunctuation(sentence: string): string[] {
+  const trimmed = sentence.trim();
+  if (!trimmed) return [];
+  if (trimmed.split(/\s+/).length <= 6) return [trimmed];
+
+  // Split first on semicolons, colons, or dashes (— / -- / spaced hyphen) while preserving delimiters
+  const colonFixed = trimmed
+    .split(/(?<=[;—–:])\s+|\s+[—–-]{1,2}\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const clauses: string[] = [];
+  for (const part of colonFixed) {
+    // Now split on grammatical commas (not inside numbers like 1,000) when segments are substantial (>= 3 words)
+    const commaChunks = part.split(/(?<!\d),\s+(?!\d)/);
+    let acc = '';
+    for (let i = 0; i < commaChunks.length; i++) {
+      const piece = commaChunks[i].trim();
+      if (!piece) continue;
+      const isLast = i === commaChunks.length - 1;
+      const pieceWithComma = isLast ? piece : `${piece},`;
+      if (!acc) {
+        acc = pieceWithComma;
+      } else if (acc.split(/\s+/).length >= 3 && piece.split(/\s+/).length >= 3) {
+        clauses.push(acc);
+        acc = pieceWithComma;
+      } else {
+        acc = `${acc} ${pieceWithComma}`;
+      }
+    }
+    if (acc) clauses.push(acc);
+  }
+
+  return clauses.length > 0 ? clauses : [trimmed];
+}
+
+/**
  * Splits a narration script into prosody-tagged beats (`heading`, `emphasis`,
- * `warning`, `question`, `list-item`, `normal`) with tailored speaking rate,
- * breath pause, and emphasis loudness boost.
+ * `warning`, `question`, `exclamation`, `list-item`, `normal`) with tailored
+ * speaking rate, breath pause, loudness emphasis, VITS variation, and pitch contour.
  */
 export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): ProsodicBeat[] {
   const cleanedLines = rawText
@@ -217,55 +270,93 @@ export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): Proso
     const isList = /^[-*•✓\d+.)]+\s+/.test(line);
     const stripMarkers = line.replace(/^#{1,6}\s+/, '').replace(/^[-*•✓]+\s+/, '');
 
-    // Split line into clauses by sentence boundaries and explicit **bold** emphasis spans
+    // Split line into clauses by explicit **bold** emphasis spans
     const boldParts = stripMarkers.split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
 
     for (const part of boldParts) {
       const isBoldSpan = part.startsWith('**') && part.endsWith('**') && part.length > 4;
       const inner = preExpandDottedTokens(isBoldSpan ? part.slice(2, -2) : part, lang);
 
-      // Sub-split long text by sentence terminators so pauses align cleanly with grammar
+      // Split on terminal sentence punctuation FIRST, then sub-split on clause punctuation (colons, commas, dashes)
       const sentences = inner.match(/[^.!?।\n]+[.!?।]*\s*/g) ?? [inner];
-      for (const sent of sentences) {
+      const clauses = sentences.flatMap((s) => splitByExpressivePunctuation(s));
+
+      for (const sent of clauses) {
         const normalized = normalizeTokensForLanguage(sent, lang);
         if (!normalized) continue;
 
         const trimmed = normalized.trim();
         const isQuestion = /[?]$/.test(trimmed);
-        const isWarning = /\b(warning|caution|never|do not|don't|सावधान|गलती|ध्यान|எச்சரிக்கை|கவனம்)\b/i.test(trimmed);
+        const isExclamation = /[!]$/.test(trimmed);
+        const isCommaOrColonPause = /[,;:—–]$/.test(trimmed);
+        const isWarning = /\b(warning|caution|trap|watch out|never|do not|don't|avoid|careful|सावधान|गलती|ध्यान|எச்சரிக்கை|கவனம்)\b/i.test(
+          trimmed,
+        );
 
         let role: ProsodyBeatRole = 'normal';
         let speedMultiplier = 1.0;
         let emphasisGainDb = 0;
-        let pauseAfterMs = 210;
+        let pauseAfterMs = 220;
+        let noiseScaleDelta = 0.04;
+        let noiseWDelta = 0.08;
+        let pitchContour: ProsodicPitchContour = 'neutral';
 
         if (isMarkdownHeading) {
           role = 'heading';
           speedMultiplier = 0.94;
           emphasisGainDb = 1.6;
-          pauseAfterMs = 340;
+          pauseAfterMs = 310;
+          noiseScaleDelta = 0.14;
+          noiseWDelta = 0.2;
+          pitchContour = 'hook-lift';
         } else if (isWarning) {
           role = 'warning';
-          speedMultiplier = 0.93;
-          emphasisGainDb = 1.8;
-          pauseAfterMs = 280;
-        } else if (isBoldSpan) {
-          role = 'emphasis';
           speedMultiplier = 0.92;
-          emphasisGainDb = 1.5;
-          pauseAfterMs = 110;
+          emphasisGainDb = 1.8;
+          pauseAfterMs = 290;
+          noiseScaleDelta = 0.08;
+          noiseWDelta = 0.14;
+          pitchContour = 'warning-drop';
         } else if (isQuestion) {
           role = 'question';
-          speedMultiplier = 0.98;
-          emphasisGainDb = 1.1;
-          pauseAfterMs = 300;
+          speedMultiplier = 0.97;
+          emphasisGainDb = 1.2;
+          pauseAfterMs = 340;
+          noiseScaleDelta = 0.16;
+          noiseWDelta = 0.22;
+          pitchContour = 'question-rise';
+        } else if (isExclamation) {
+          role = 'exclamation';
+          speedMultiplier = 0.96;
+          emphasisGainDb = 1.5;
+          pauseAfterMs = 285;
+          noiseScaleDelta = 0.16;
+          noiseWDelta = 0.22;
+          pitchContour = 'hook-lift';
+        } else if (isBoldSpan) {
+          role = 'emphasis';
+          speedMultiplier = 0.91;
+          emphasisGainDb = 1.6;
+          pauseAfterMs = 120;
+          noiseScaleDelta = 0.12;
+          noiseWDelta = 0.16;
+          pitchContour = 'emphasis-arch';
+        } else if (isCommaOrColonPause) {
+          role = isList ? 'list-item' : 'normal';
+          speedMultiplier = 0.99;
+          emphasisGainDb = isList ? 0.4 : 0;
+          pauseAfterMs = /[:;—–]$/.test(trimmed) ? 235 : 145;
+          noiseScaleDelta = 0.08;
+          noiseWDelta = 0.12;
+          pitchContour = 'clause-continue';
         } else if (isList) {
           role = 'list-item';
-          speedMultiplier = 0.99;
-          emphasisGainDb = 0.4;
+          speedMultiplier = 0.98;
+          emphasisGainDb = 0.5;
           pauseAfterMs = 230;
-        } else if (/[,;:—–]$/.test(trimmed)) {
-          pauseAfterMs = 135;
+          noiseScaleDelta = 0.08;
+          noiseWDelta = 0.14;
+          pitchContour = 'list-step';
         }
 
         const displayClean = sent
@@ -281,19 +372,25 @@ export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): Proso
           trimmed.split(/\s+/).length <= 2 &&
           !isMarkdownHeading &&
           !isBoldSpan &&
+          !isQuestion &&
+          !isExclamation &&
           prev.text.length + trimmed.length < 240
         ) {
-          prev.text = `${prev.text} ${trimmed}`.trim();
+          prev.text = normalizedForPiperEnd(`${prev.text.replace(/[.!?।,;:]$/, '')} ${trimmed}`, isCommaOrColonPause);
           prev.displayText = `${prev.displayText ?? prev.text} ${displayClean}`.trim();
           prev.pauseAfterMs = pauseAfterMs;
+          if (pitchContour !== 'neutral') prev.pitchContour = pitchContour;
         } else {
           beats.push({
-            text: normalizedForPiperEnd(trimmed),
+            text: normalizedForPiperEnd(trimmed, isCommaOrColonPause),
             displayText: displayClean || trimmed,
             role,
             speedMultiplier,
             emphasisGainDb,
             pauseAfterMs,
+            noiseScaleDelta,
+            noiseWDelta,
+            pitchContour,
           });
         }
       }
@@ -303,10 +400,13 @@ export function buildProsodicBeats(rawText: string, lang: VoiceLangGroup): Proso
   return beats;
 }
 
-function normalizedForPiperEnd(text: string): string {
+function normalizedForPiperEnd(text: string, isClauseContinuation = false): string {
   if (!text) return '';
-  // Ensure clean punctuation ending so VITS duration predictor doesn't truncate final syllables
-  if (/[.!?।,;:\u0964]$/.test(text)) return text;
+  // Preserve comma continuation cue for eSpeak instead of ending clauses with a hard period drop
+  if (isClauseContinuation || /[,;:—–]$/.test(text)) {
+    return `${text.replace(/[,;:—–]+$/, '')},`;
+  }
+  if (/[.!?।\u0964]$/.test(text)) return text;
   return `${text}.`;
 }
 

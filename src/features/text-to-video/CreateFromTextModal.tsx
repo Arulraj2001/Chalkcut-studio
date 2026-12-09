@@ -395,6 +395,20 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
           setProgressPct(Math.round(((i + 0.2) / deckPlan.slides.length) * 100));
           setStatusMessage(`Synthesizing voice-over for slide ${i + 1} of ${deckPlan.slides.length}: "${slide.title}"...`);
 
+          const emotionHint = slide.layoutKind === 'outro-cta'
+            ? 'outro'
+            : slide.layoutKind === 'title'
+              ? 'intro'
+              : slide.layoutKind === 'formula-board' || slide.layoutKind === 'worked-example'
+                ? 'formula'
+                : slide.layoutKind === 'quiz-circle'
+                  ? 'quiz'
+                  : slide.layoutKind === 'summary'
+                    ? 'summary'
+                    : slide.warningNote
+                      ? 'warning'
+                      : 'concept';
+
           const res = await generatePiperNarration(
             slide.narrationScript || slide.title,
             voiceId,
@@ -407,6 +421,7 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
             {
               speakingSpeed,
               cloudApiKey: useCloudTts && geminiApiKey.trim() ? geminiApiKey.trim() : undefined,
+              emotionHint,
             },
           );
           if (cancelAudioRef.current) {

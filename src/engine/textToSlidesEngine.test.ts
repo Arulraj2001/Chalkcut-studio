@@ -20,7 +20,8 @@ import {
 } from './piperTtsEngine';
 import { planFastRenderSlices } from './fastCanvasExporter';
 import { buildProsodicBeats, normalizeTextForTts } from './ttsTextNormalizer';
-import { getMasteringProfileForVoice, masterNarrationPcm } from './voiceMasteringDsp';
+import { applyProsodicPitchContour, getMasteringProfileForVoice, masterNarrationPcm } from './voiceMasteringDsp';
+import { formatExportMetadataBundleText, generateExportVideoMetadata } from './exportMetadataBuilder';
 import { irfft1024 } from './indicTinyTtsEngine';
 import {
   buildTimedCaptionsForProject,
@@ -1407,4 +1408,73 @@ test('Multi-discipline scalability: Mathematics, Science, History, Geography, an
     const report = checkDeckPlanQuality(plan);
     assert.equal(report.errorCount, 0, `${s.domain} quality errors: ${JSON.stringify(report.issues)}`);
   }
+});
+
+test('Post-export YouTube metadata builder generates 3 titles, 00:00 chapter timestamps, description, and <=500-char tags', () => {
+  const plan = generateSlidesOfflineHeuristic({
+    rawText: `# Computer Networks — IPv4 & TCP Revision
+## IPv4 Subnetting Formula
+- Usable Hosts = 2^h - 2
+- Prefix /24 provides 254 usable host addresses.
+## Practice Question 1
+Which TCP flag initiates a connection handshake?
+A. FIN
+B. SYN
+C. RST
+D. URG
+Answer: B (SYN initiates the three-way handshake).`,
+    paperTheme: 'spiral-dotgrid',
+    language: 'en',
+    narrationStyle: 'teacher',
+    speakingSpeed: 1.0,
+    aiMode: 'offline',
+  });
+  const builtProject = buildProjectFromDeckPlan({
+    plan,
+    aspectRatio: '16:9',
+    fps: 30,
+    language: 'en',
+    interSlidePauseSec: 0.6,
+  });
+  const meta = generateExportVideoMetadata(builtProject);
+
+  assert.ok(meta.titles.length >= 2 && meta.titles.length <= 3);
+  for (const t of meta.titles) {
+    assert.ok(t.length > 0 && t.length <= 100);
+  }
+  assert.ok(meta.chapters.length >= 2);
+  assert.equal(meta.chapters[0].timecode, '00:00');
+  assert.ok(meta.description.includes('Chapters / Timestamps:'));
+  assert.ok(meta.description.includes('00:00 '));
+  assert.ok(meta.tags.length >= 4);
+  assert.ok(meta.tagsCsv.length <= 490);
+  assert.ok(meta.hashtags.some((h) => h.startsWith('#')));
+  assert.ok(formatExportMetadataBundleText(meta).includes('SUGGESTED VIDEO TITLES'));
+});
+
+test('Expressive TTS prosody splits comma/colon/dash pauses and applies duration-locked pitch contours', () => {
+  const script =
+    'Pay close attention here! When packets arrive fast, the router buffers them carefully, then forwards each frame. Why does IPv4 drop oversized packets? Watch out for the DF flag trap: it triggers an ICMP error.';
+  const beats = buildProsodicBeats(script, 'en');
+
+  assert.ok(beats.length >= 5, `Expected >= 5 prosodic beats across ! , ? : , got ${beats.length}`);
+  assert.ok(beats.some((b) => b.role === 'exclamation' && b.pitchContour === 'hook-lift'));
+  assert.ok(beats.some((b) => b.role === 'question' && b.pitchContour === 'question-rise'));
+  assert.ok(beats.some((b) => b.role === 'warning' && b.pitchContour === 'warning-drop'));
+  assert.ok(beats.some((b) => b.pitchContour === 'clause-continue' && b.text.endsWith(',')));
+
+  // Verify TD-PSOLA pitch contour keeps buffer duration 100% locked while sculpting voiced waveform
+  const sr = 22050;
+  const durSec = 0.6;
+  const n = Math.round(sr * durSec);
+  const tone = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    tone[i] = 0.35 * Math.sin(2 * Math.PI * 145 * t) + 0.15 * Math.sin(2 * Math.PI * 290 * t);
+  }
+  const pitched = applyProsodicPitchContour(tone, sr, 'question-rise');
+  assert.equal(pitched.length, tone.length);
+  let maxEnergy = 0;
+  for (let i = 0; i < pitched.length; i++) maxEnergy = Math.max(maxEnergy, Math.abs(pitched[i]));
+  assert.ok(maxEnergy > 0.15, 'Pitched waveform retained healthy voiced amplitude');
 });
