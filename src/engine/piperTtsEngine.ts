@@ -56,7 +56,11 @@ export interface CuratedVoiceModel {
 
 const HF_PIPER_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main';
 const ONNX_WASM_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.18.0/';
-const PIPER_WASM_BASE = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize';
+const PIPER_LOCAL_BASE = '/piper-wasm/piper_phonemize';
+const PIPER_WASM_MIRRORS = [
+  'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize',
+  'https://unpkg.com/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize',
+];
 
 export const CURATED_VOICE_MODELS: CuratedVoiceModel[] = [
   // --- ENGLISH (US, UK & AUTHENTIC INDIAN ENGLISH FEMALE & MALE) ---
@@ -660,30 +664,100 @@ async function ensureModelCached(
   return { modelBlob, configBlob };
 }
 
+let phonemizerDataBlobUrlPromise: Promise<string> | null = null;
+let phonemizerBaseUrl = PIPER_LOCAL_BASE;
+
+function injectPhonemizerScript(src: string, useCors: boolean): Promise<PiperPhonemizeFactory> {
+  const win = window as unknown as { createPiperPhonemize?: PiperPhonemizeFactory };
+  return new Promise<PiperPhonemizeFactory>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    if (useCors) script.crossOrigin = 'anonymous';
+    script.onload = () => {
+      if (typeof win.createPiperPhonemize === 'function') {
+        resolve(win.createPiperPhonemize);
+      } else {
+        reject(new Error(`Loaded ${src} without createPiperPhonemize export.`));
+      }
+    };
+    script.onerror = () => reject(new Error(`Script load failed for ${src}`));
+    document.head.appendChild(script);
+  });
+}
+
+async function ensurePhonemizerDataUrl(): Promise<string> {
+  if (!phonemizerDataBlobUrlPromise) {
+    phonemizerDataBlobUrlPromise = (async () => {
+      // 1. Reuse OPFS-cached espeak-ng-data blob if already downloaded
+      const cached = await readOpfsBlob('piper_phonemize.data').catch(() => null);
+      if (cached && cached.size > 1_000_000) {
+        return URL.createObjectURL(cached);
+      }
+      // 2. Fetch from CDN mirrors with CORS and persist to OPFS for offline reuse
+      const errs: string[] = [];
+      for (const mirror of PIPER_WASM_MIRRORS) {
+        const dataUrl = `${mirror}.data`;
+        try {
+          const resp = await fetch(dataUrl, { mode: 'cors', cache: 'reload' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          if (blob.size < 1_000_000) throw new Error(`Incomplete data (${blob.size} bytes)`);
+          await writeOpfsBlob('piper_phonemize.data', blob).catch(() => undefined);
+          return URL.createObjectURL(blob);
+        } catch (err) {
+          errs.push(`${dataUrl}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      phonemizerDataBlobUrlPromise = null;
+      throw new Error(`Failed to fetch Piper espeak-ng data (${errs.join('; ')}).`);
+    })();
+  }
+  return phonemizerDataBlobUrlPromise;
+}
+
 async function loadPhonemizerFactory(): Promise<PiperPhonemizeFactory> {
   const win = window as unknown as { createPiperPhonemize?: PiperPhonemizeFactory };
   if (typeof win.createPiperPhonemize === 'function') {
     return win.createPiperPhonemize;
   }
   if (!phonemizerPromise) {
-    phonemizerPromise = new Promise<PiperPhonemizeFactory>((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = `${PIPER_WASM_BASE}.js`;
-      script.async = true;
-      script.onload = () => {
-        if (typeof win.createPiperPhonemize === 'function') {
-          resolve(win.createPiperPhonemize);
-        } else {
-          phonemizerPromise = null;
-          reject(new Error('Piper phonemizer script loaded without factory export.'));
+    phonemizerPromise = (async () => {
+      const candidates: Array<{ src: string; base: string; cors: boolean }> = [
+        { src: `${PIPER_LOCAL_BASE}.js`, base: PIPER_LOCAL_BASE, cors: false },
+        ...PIPER_WASM_MIRRORS.map((m) => ({ src: `${m}.js`, base: m, cors: true })),
+      ];
+      const errors: string[] = [];
+      for (const cand of candidates) {
+        try {
+          const factory = await injectPhonemizerScript(cand.src, cand.cors);
+          phonemizerBaseUrl = cand.base;
+          return factory;
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
         }
-      };
-      script.onerror = () => {
-        phonemizerPromise = null;
-        reject(new Error('Failed to fetch Piper WASM phonemizer.'));
-      };
-      document.head.appendChild(script);
-    });
+      }
+      // Final fallback: direct CORS fetch + execute via Blob URL (bypasses poisoned script caches)
+      for (const mirror of PIPER_WASM_MIRRORS) {
+        try {
+          const resp = await fetch(`${mirror}.js`, { mode: 'cors', cache: 'reload' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const code = await resp.text();
+          const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+          try {
+            const factory = await injectPhonemizerScript(blobUrl, false);
+            phonemizerBaseUrl = mirror;
+            return factory;
+          } finally {
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+          }
+        } catch (err) {
+          errors.push(`fetch(${mirror}.js): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      phonemizerPromise = null;
+      throw new Error(`Failed to fetch Piper WASM phonemizer (${errors.slice(-2).join('; ')}).`);
+    })();
   }
   return phonemizerPromise;
 }
@@ -754,6 +828,7 @@ async function phonemizeChunk(
   espeakVoice: string,
   text: string,
 ): Promise<number[]> {
+  const dataBlobUrl = await ensurePhonemizerDataUrl();
   return new Promise<number[]>((resolve, reject) => {
     void factory({
       print: (data) => {
@@ -771,8 +846,8 @@ async function phonemizeChunk(
         }
       },
       locateFile: (url) => {
-        if (url.endsWith('.wasm')) return `${PIPER_WASM_BASE}.wasm`;
-        if (url.endsWith('.data')) return `${PIPER_WASM_BASE}.data`;
+        if (url.endsWith('.wasm')) return `${phonemizerBaseUrl}.wasm`;
+        if (url.endsWith('.data')) return dataBlobUrl;
         return url;
       },
     })

@@ -59,7 +59,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/assets\//, /^\/src\/assets\//],
+          navigateFallbackDenylist: [/^\/assets\//, /^\/src\/assets\//, /^\/piper-wasm\//],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
             {
@@ -91,17 +91,18 @@ export default defineConfig(() => {
               },
             },
             {
-              // Cache ONNX Runtime WASM + Piper phonemizer WASM/data from jsDelivr for offline neural TTS
-              urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/.*/i,
+              // Cache ONNX Runtime WASM + Piper phonemizer WASM/data from jsDelivr/unpkg/cdnjs for offline neural TTS.
+              // Only cache clean HTTP 200 responses so opaque/error responses can never poison the SW cache.
+              urlPattern: /^https:\/\/(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'tts-wasm-cdn-cache',
+                cacheName: 'tts-wasm-cdn-cache-v2',
                 expiration: {
-                  maxEntries: 30,
+                  maxEntries: 40,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },
