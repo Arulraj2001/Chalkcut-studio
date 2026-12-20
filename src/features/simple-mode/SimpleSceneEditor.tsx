@@ -46,6 +46,7 @@ export const SimpleSceneEditor: React.FC<SimpleSceneEditorProps> = ({ project })
   const setActiveSceneId = useEditorStore((s) => s.setActiveSceneId);
   const setEditorMode = useEditorStore((s) => s.setEditorMode);
   const addSceneFromTemplate = useEditorStore((s) => s.addSceneFromTemplate);
+  const insertBlankSceneAt = useEditorStore((s) => s.insertBlankSceneAt);
   const duplicateScene = useEditorStore((s) => s.duplicateScene);
   const deleteScene = useEditorStore((s) => s.deleteScene);
   const reorderScene = useEditorStore((s) => s.reorderScene);
@@ -263,6 +264,15 @@ export const SimpleSceneEditor: React.FC<SimpleSceneEditorProps> = ({ project })
                 </button>
               </div>
               <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => insertBlankSceneAt(index + 1, 'white', 6)}
+                  title="Insert blank whiteboard slide right after this scene"
+                  aria-label={`Insert blank slide after ${scene.title}`}
+                  className="inline-flex h-7 items-center justify-center rounded px-1.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
+                >
+                  +Blank
+                </button>
                 <button
                   type="button"
                   onClick={() => duplicateScene(scene.id)}

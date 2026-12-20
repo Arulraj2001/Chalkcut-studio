@@ -425,6 +425,39 @@ export async function saveGeneratedAudioBlobAsAsset(
   return { asset, objectUrl };
 }
 
+export async function saveGeneratedImageBlobAsAsset(
+  blob: Blob,
+  name: string,
+  width: number,
+  height: number,
+): Promise<{ asset: MediaAsset; objectUrl: string }> {
+  const assetId = createId('asset');
+  const mime = blob.type || 'image/png';
+  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+  const safeName = `${name.replace(/[^a-zA-Z0-9._-]/g, '_')}.${ext}`;
+  const storageKey = `${assetId}_${safeName}`;
+  const backend = await saveBinaryBlob(storageKey, blob);
+
+  const asset: MediaAsset = {
+    id: assetId,
+    name,
+    fileName: safeName,
+    type: 'image',
+    category: 'uploads',
+    mimeType: mime,
+    size: blob.size,
+    width,
+    height,
+    storageBackend: backend,
+    storageKey,
+    createdAt: Date.now(),
+  };
+  await saveMediaAsset(asset);
+  const objectUrl = URL.createObjectURL(blob);
+  activeObjectUrls.set(asset.id, objectUrl);
+  return { asset, objectUrl };
+}
+
 // --- Storage Quota Diagnostics ---
 export interface StorageEstimateInfo {
   usageBytes: number;

@@ -39,6 +39,8 @@ import {
   type ExportVideoMetadata,
 } from '../../engine/exportMetadataBuilder';
 import { checkProjectSlideQuality } from '../../engine/slideQualityChecker';
+import { ConfirmActionButton } from '../../components/ConfirmActionButton';
+import { ThumbnailMakerModal } from './ThumbnailMakerModal';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface ExportModalProps {
@@ -97,6 +99,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
   const [editableTagsCsv, setEditableTagsCsv] = useState('');
   const [copiedField, setCopiedField] = useState<'title' | 'description' | 'tags' | 'all' | null>(null);
   const [enhancingMeta, setEnhancingMeta] = useState(false);
+  const [thumbModalOpen, setThumbModalOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const outputUrlRef = useRef<string | null>(null);
@@ -773,6 +776,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => setThumbModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    <span>Thumbnail</span>
+                  </button>
+                  <button
+                    type="button"
                     disabled={enhancingMeta}
                     onClick={handleEnhanceMetadataWithAi}
                     className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
@@ -788,6 +799,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
                     {copiedField === 'all' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copiedField === 'all' ? 'Copied' : 'Copy All'}</span>
                   </button>
+                  <ConfirmActionButton
+                    label="Reset"
+                    confirmLabel="Reset?"
+                    icon="reset"
+                    title="Reset Title, Description & Tags back to auto-generated draft"
+                    onConfirm={() => {
+                      const fresh = generateExportVideoMetadata(project);
+                      setPublishMeta(fresh);
+                      setSelectedTitleIdx(0);
+                      setEditableTitle(fresh.titles[0] ?? project.name);
+                      setEditableDescription(fresh.description);
+                      setEditableTagsCsv(fresh.tagsCsv);
+                      pushToast('info', 'Publish Kit reset to auto-generated values.');
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={downloadPublishBundle}
@@ -956,6 +982,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, project, onClose
           )}
         </div>
       </div>
+      <ThumbnailMakerModal open={thumbModalOpen} project={project} onClose={() => setThumbModalOpen(false)} />
     </div>
   );
 };

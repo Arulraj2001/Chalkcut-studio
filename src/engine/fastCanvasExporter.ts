@@ -40,6 +40,8 @@ import {
   getSceneAtTime,
 } from './timelineMath';
 import { buildTimedCaptionsForProject, getActiveCaptionAtTime, type TimedCaptionCue } from './captionEngine';
+import { drawSceneAnnotationsAtTime } from './annotationRenderer';
+import { loadBrandKit } from './brandKitStore';
 
 export interface FastRenderSlice {
   startSec: number;
@@ -146,6 +148,18 @@ export function planFastRenderSlices(
     if (scene && scene.transitionIn.type !== 'none' && scene.transitionIn.duration > 0) {
       if (t - scene.startTime <= scene.transitionIn.duration + dt) {
         dynamic = true;
+      }
+    }
+    if (!dynamic && scene?.annotations?.length) {
+      const localT = t - scene.startTime;
+      for (const st of scene.annotations) {
+        if (!st.points || st.points.length === 0) continue;
+        const t0 = st.points[0].t;
+        const t1 = st.points[st.points.length - 1].t + (st.tool === 'laser' ? (st.fadeAfterSec ?? 1.2) + 0.1 : 0.05);
+        if (localT >= t0 - dt && localT <= t1 + dt) {
+          dynamic = true;
+          break;
+        }
       }
     }
 
@@ -983,7 +997,28 @@ export function drawProjectFrameToCanvas(params: {
   }
   blitSceneBackdrop(scene, transition.opacity);
   renderClips(activeClips, t, transition.opacity);
+  if (scene?.annotations && scene.annotations.length > 0) {
+    drawSceneAnnotationsAtTime(ctx, scene.annotations, width, height, Math.max(0, t - scene.startTime));
+  }
   ctx.restore();
+
+  // Optional Creator Brand Kit Logo Watermark (synced across all slides)
+  const brandKit = loadBrandKit();
+  if (brandKit.enabled && brandKit.logoDataUrl) {
+    const logoImg = loadedImages.get(brandKit.logoDataUrl);
+    if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
+      const maxH = Math.round(height * 0.068);
+      const ratio = logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight);
+      const lw = Math.round(maxH * ratio);
+      const pad = Math.round(width * 0.022);
+      const lx = brandKit.watermarkPosition.includes('left') ? pad : width - lw - pad;
+      const ly = brandKit.watermarkPosition.includes('top') ? pad : height - maxH - pad;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.15, Math.min(1, brandKit.watermarkOpacity));
+      ctx.drawImage(logoImg, lx, ly, lw, maxH);
+      ctx.restore();
+    }
+  }
 
   if (transition.blackOverlayOpacity > 0.01) {
     ctx.fillStyle = `rgba(0,0,0,${transition.blackOverlayOpacity})`;
@@ -1198,6 +1233,22 @@ export async function exportViaFastWebCodecs(params: {
       } catch {
         // Ignore broken video
       }
+    }
+  }
+
+  // Also preload Brand Kit logo if enabled
+  const exportBrandKit = loadBrandKit();
+  if (exportBrandKit.enabled && exportBrandKit.logoDataUrl && !loadedImages.has(exportBrandKit.logoDataUrl)) {
+    try {
+      const logoEl = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Logo load failed'));
+        img.src = exportBrandKit.logoDataUrl!;
+      });
+      loadedImages.set(exportBrandKit.logoDataUrl, logoEl);
+    } catch {
+      // ignore invalid logo
     }
   }
 

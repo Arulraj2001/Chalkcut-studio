@@ -17,6 +17,7 @@ import {
   secondsToFrames,
 } from '../engine/timelineMath';
 import { buildTimedCaptionsForProject, getActiveCaptionAtTime } from '../engine/captionEngine';
+import { loadBrandKit } from '../engine/brandKitStore';
 import {
   NotebookBackdrop,
   PhotoFrameDecorations,
@@ -522,7 +523,143 @@ export const EducationalVideoComposition: React.FC<EducationalCompositionProps> 
             />
           );
         })}
+
+        {/* Time-stamped live pen / highlighter / laser / shape annotations */}
+        {activeScene?.annotations && activeScene.annotations.length > 0 && (
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 65 }}
+          >
+            {activeScene.annotations.map((st) => {
+              const pts = st.points.filter((p) => p.t <= sceneLocalTime + 0.001);
+              if (pts.length === 0) return null;
+              let op = st.opacity;
+              if (st.tool === 'laser') {
+                const age = Math.max(0, sceneLocalTime - pts[pts.length - 1].t);
+                const fade = st.fadeAfterSec ?? 1.2;
+                if (age > fade) return null;
+                op *= Math.max(0, 1 - age / fade);
+              }
+              const scale = width / 1920;
+              const sw = Math.max(2, st.width * scale);
+              const f = pts[0];
+              const l = pts[pts.length - 1];
+              if (st.tool === 'laser') {
+                return (
+                  <g key={st.id} opacity={op}>
+                    {pts.length >= 2 && (
+                      <polyline
+                        fill="none"
+                        stroke={st.color}
+                        strokeWidth={Math.max(3, sw * 0.7)}
+                        strokeLinecap="round"
+                        points={pts.slice(-12).map((p) => `${p.x * width},${p.y * height}`).join(' ')}
+                      />
+                    )}
+                    <circle cx={l.x * width} cy={l.y * height} r={Math.max(7, st.width * 1.3 * scale)} fill={st.color} />
+                  </g>
+                );
+              }
+              if (st.tool === 'rect') {
+                return (
+                  <rect
+                    key={st.id}
+                    x={Math.min(f.x, l.x) * width}
+                    y={Math.min(f.y, l.y) * height}
+                    width={Math.abs(l.x - f.x) * width}
+                    height={Math.abs(l.y - f.y) * height}
+                    fill="none"
+                    stroke={st.color}
+                    strokeWidth={sw}
+                    opacity={op}
+                  />
+                );
+              }
+              if (st.tool === 'circle') {
+                return (
+                  <ellipse
+                    key={st.id}
+                    cx={((f.x + l.x) / 2) * width}
+                    cy={((f.y + l.y) / 2) * height}
+                    rx={Math.max(4, (Math.abs(l.x - f.x) / 2) * width)}
+                    ry={Math.max(4, (Math.abs(l.y - f.y) / 2) * height)}
+                    fill="none"
+                    stroke={st.color}
+                    strokeWidth={sw}
+                    opacity={op}
+                  />
+                );
+              }
+              if (st.tool === 'underline') {
+                return (
+                  <line
+                    key={st.id}
+                    x1={f.x * width}
+                    y1={f.y * height}
+                    x2={l.x * width}
+                    y2={f.y * height}
+                    stroke={st.color}
+                    strokeWidth={sw}
+                    strokeLinecap="round"
+                    opacity={op}
+                  />
+                );
+              }
+              if (st.tool === 'arrow') {
+                const x1 = f.x * width;
+                const y1 = f.y * height;
+                const x2 = l.x * width;
+                const y2 = l.y * height;
+                const ang = Math.atan2(y2 - y1, x2 - x1);
+                const head = Math.max(12, st.width * 3.6 * scale);
+                return (
+                  <g key={st.id} stroke={st.color} strokeWidth={sw} strokeLinecap="round" opacity={op}>
+                    <line x1={x1} y1={y1} x2={x2} y2={y2} />
+                    <line x1={x2} y1={y2} x2={x2 - head * Math.cos(ang - Math.PI / 6)} y2={y2 - head * Math.sin(ang - Math.PI / 6)} />
+                    <line x1={x2} y1={y2} x2={x2 - head * Math.cos(ang + Math.PI / 6)} y2={y2 - head * Math.sin(ang + Math.PI / 6)} />
+                  </g>
+                );
+              }
+              const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x * width},${p.y * height}`).join(' ');
+              return (
+                <path
+                  key={st.id}
+                  d={d}
+                  fill="none"
+                  stroke={st.color}
+                  strokeWidth={sw}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={op}
+                  style={st.tool === 'highlighter' ? { mixBlendMode: 'multiply' } : undefined}
+                />
+              );
+            })}
+          </svg>
+        )}
       </AbsoluteFill>
+
+      {/* Optional Creator Brand Kit Logo Watermark */}
+      {(() => {
+        const kit = loadBrandKit();
+        if (!kit.enabled || !kit.logoDataUrl) return null;
+        return (
+          <img
+            src={kit.logoDataUrl}
+            alt=""
+            style={{
+              position: 'absolute',
+              height: '6.8%',
+              width: 'auto',
+              opacity: kit.watermarkOpacity,
+              pointerEvents: 'none',
+              zIndex: 72,
+              ...(kit.watermarkPosition.includes('top') ? { top: '3.2%' } : { bottom: '3.2%' }),
+              ...(kit.watermarkPosition.includes('left') ? { left: '2.2%' } : { right: '2.2%' }),
+            }}
+          />
+        );
+      })()}
 
       {transition.blackOverlayOpacity > 0.005 && (
         <AbsoluteFill

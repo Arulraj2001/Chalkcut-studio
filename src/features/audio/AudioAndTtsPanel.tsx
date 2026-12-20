@@ -26,6 +26,8 @@ import { BUILT_IN_AUDIO_PRESETS, synthesizePresetAudio } from '../../engine/audi
 import { useActiveProject, useEditorStore } from '../../store/useEditorStore';
 import { framesToSeconds } from '../../engine/timelineMath';
 import type { TtsTimedSegment } from '../../types/project';
+import { ConfirmActionButton } from '../../components/ConfirmActionButton';
+import { VoiceEnhancerStudio } from './VoiceEnhancerStudio';
 
 export const AudioAndTtsPanel: React.FC = () => {
   const project = useActiveProject();
@@ -37,7 +39,7 @@ export const AudioAndTtsPanel: React.FC = () => {
   const updateClip = useEditorStore((s) => s.updateClip);
   const pushToast = useEditorStore((s) => s.pushToast);
 
-  const [subTab, setSubTab] = useState<'tts' | 'voices' | 'library'>('tts');
+  const [subTab, setSubTab] = useState<'tts' | 'enhance' | 'voices' | 'library'>('tts');
   const [narrationText, setNarrationText] = useState(
     'Welcome to this lesson. Today we explore how every visual step connects together clearly.',
   );
@@ -55,7 +57,7 @@ export const AudioAndTtsPanel: React.FC = () => {
     blob: Blob;
     url: string;
     duration: number;
-    engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
+    engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'human-recording';
     text: string;
     voiceId: string;
     segments?: TtsTimedSegment[];
@@ -209,12 +211,13 @@ export const AudioAndTtsPanel: React.FC = () => {
   return (
     <div className="flex h-full flex-col space-y-3">
       {/* Sub-navigation */}
-      <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
+      <div className="grid grid-cols-4 gap-1 rounded-lg bg-slate-100 p-1">
         {(
           [
-            ['tts', 'Piper TTS'],
+            ['tts', 'TTS'],
+            ['enhance', 'Enhance'],
             ['voices', 'Voices'],
-            ['library', 'SFX & Music'],
+            ['library', 'SFX'],
           ] as const
         ).map(([k, label]) => (
           <button
@@ -229,6 +232,9 @@ export const AudioAndTtsPanel: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {/* VOICE ENHANCER TAB */}
+      {subTab === 'enhance' && <VoiceEnhancerStudio />}
 
       {/* PIPER TTS TAB */}
       {subTab === 'tts' && (
@@ -297,9 +303,33 @@ export const AudioAndTtsPanel: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="tts-narration-input" className="block text-xs font-semibold text-slate-700">
-              Narration Script
-            </label>
+            <div className="flex items-center justify-between">
+              <label htmlFor="tts-narration-input" className="block text-xs font-semibold text-slate-700">
+                Narration Script
+              </label>
+              <div className="flex items-center gap-1.5">
+                {narrationText.trim() && (
+                  <ConfirmActionButton
+                    label="Clear"
+                    confirmLabel="Clear?"
+                    onConfirm={() => setNarrationText('')}
+                  />
+                )}
+                {generatedAudio && (
+                  <ConfirmActionButton
+                    label="Clear Audio"
+                    confirmLabel="Remove?"
+                    onConfirm={() => {
+                      if (generatedUrlRef.current) {
+                        URL.revokeObjectURL(generatedUrlRef.current);
+                        generatedUrlRef.current = null;
+                      }
+                      setGeneratedAudio(null);
+                    }}
+                  />
+                )}
+              </div>
+            </div>
             <textarea
               id="tts-narration-input"
               rows={4}

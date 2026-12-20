@@ -26,6 +26,7 @@ import type {
   TtsTimedSegment,
 } from '../../types/project';
 import { extractTextFromDocumentFile } from '../../engine/pdfTextExtractor';
+import { ConfirmActionButton } from '../../components/ConfirmActionButton';
 import {
   DEFAULT_MCQ_STAGE_FLAGS,
   generateMcqsFromNotesWithGemini,
@@ -494,7 +495,14 @@ export const McqCreatorModal: React.FC<McqCreatorModalProps> = ({ open, onClose 
                   />
                 )}
 
-                <textarea
+                  {rawText.trim() && (
+                    <ConfirmActionButton
+                      label="Clear Text"
+                      confirmLabel="Clear?"
+                      onConfirm={() => setRawText('')}
+                    />
+                  )}
+                  <textarea
                   id="mcq-raw-input"
                   rows={14}
                   value={rawText}

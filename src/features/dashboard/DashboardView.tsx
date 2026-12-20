@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AudioWaveform,
   Copy,
   Download,
   Film,
@@ -7,6 +8,7 @@ import {
   HardDrive,
   ListChecks,
   NotebookPen,
+  Palette,
   Pencil,
   Plus,
   Search,
@@ -21,6 +23,8 @@ import { useEditorStore } from '../../store/useEditorStore';
 import { CreateProjectModal } from './CreateProjectModal';
 import { CreateFromTextModal } from '../text-to-video/CreateFromTextModal';
 import { McqCreatorModal } from '../mcq/McqCreatorModal';
+import { SyncPresentationModal } from '../sync-studio/SyncPresentationModal';
+import { BrandKitModal } from '../brand-kit/BrandKitModal';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface DashboardViewProps {
@@ -93,6 +97,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [textModalOpen, setTextModalOpen] = useState(false);
   const [mcqModalOpen, setMcqModalOpen] = useState(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [brandKitOpen, setBrandKitOpen] = useState(false);
   const [createModalTemplateId, setCreateModalTemplateId] = useState<string | undefined>(undefined);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -167,24 +173,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setBrandKitOpen(true)}
+              className="hidden lg:inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Palette className="h-4 w-4 text-indigo-600" />
+              <span>Brand Kit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSyncModalOpen(true)}
+              className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs lg:text-sm font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              <AudioWaveform className="h-4 w-4" />
+              <span>Sync PPT</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setMcqModalOpen(true)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs lg:text-sm font-semibold text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
             >
               <ListChecks className="h-4 w-4" />
-              <span>Create MCQ Video</span>
+              <span>MCQ Video</span>
             </button>
             <button
               type="button"
               onClick={() => setTextModalOpen(true)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs lg:text-sm font-semibold text-blue-700 hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
             >
               <NotebookPen className="h-4 w-4" />
-              <span>Create Video from Text</span>
+              <span>From Text</span>
             </button>
             <button
               type="button"
               onClick={() => handleOpenCreateModal(undefined)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-blue-600 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs lg:text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" />
               <span>New Project</span>
@@ -204,19 +226,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
         )}
 
         {/* Hero / Quick Actions Banner */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-            <div className="max-w-2xl">
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+          <div className="flex flex-col gap-6">
+            <div className="max-w-3xl">
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 [text-wrap:balance]">
                 Educational video studio, running entirely in your browser
               </h1>
               <p className="mt-2.5 text-sm sm:text-base text-slate-600 leading-relaxed">
-                Draft lessons slide-by-slide in Simple Scene Mode or fine-tune every frame in the
-                Multitrack Timeline. Narration, media, and video exports stay 100% private on your
-                device.
+                Draft lessons slide-by-slide in Simple Scene Mode, sync your own PPT/PDF with
+                recorded voice-over, or fine-tune every frame in the Multitrack Timeline.
+                Narration, media, and video exports stay 100% private on your device.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setSyncModalOpen(true)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition-colors whitespace-nowrap"
+              >
+                <AudioWaveform className="h-4 w-4" />
+                <span>Sync PPT + Audio</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setMcqModalOpen(true)}
@@ -537,6 +567,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenHelp }) => {
       />
       <CreateFromTextModal open={textModalOpen} onClose={() => setTextModalOpen(false)} />
       <McqCreatorModal open={mcqModalOpen} onClose={() => setMcqModalOpen(false)} />
+      <SyncPresentationModal open={syncModalOpen} onClose={() => setSyncModalOpen(false)} />
+      <BrandKitModal open={brandKitOpen} onClose={() => setBrandKitOpen(false)} />
     </div>
   );
 };

@@ -14,8 +14,10 @@ import {
   type ProjectSettings,
   type Scene,
   type ShapeKind,
+  type SlideAnnotationStroke,
   type SlideLayoutKind,
   type TrackRole,
+  type TransitionType,
   type TtsMetadata,
   type TtsTimedSegment,
 } from '../types/project';
@@ -73,6 +75,7 @@ import {
   resolveAssetUrl,
   revokeAssetUrl,
   saveGeneratedAudioBlobAsAsset,
+  saveGeneratedImageBlobAsAsset,
   saveMediaAsset,
   saveProject,
 } from '../storage/localStorageManager';
@@ -165,6 +168,8 @@ interface EditorState {
 
   // Scene mutations (shared model)
   addSceneFromTemplate: (kind: SceneTemplateKind) => void;
+  insertBlankSceneAt: (insertIndex: number, theme?: 'white' | 'chalkboard' | 'dot-grid' | 'ruled' | 'graph', durationSec?: number) => void;
+  updateSceneAnnotations: (sceneId: string, annotations: SlideAnnotationStroke[]) => void;
   duplicateScene: (sceneId: string) => void;
   deleteScene: (sceneId: string) => void;
   reorderScene: (sceneId: string, direction: -1 | 1) => void;
@@ -187,6 +192,29 @@ interface EditorState {
       text: string;
       segments?: TtsTimedSegment[];
     }>;
+  }) => Promise<Project>;
+  createProjectFromSyncedDeck: (params: {
+    name: string;
+    aspectRatio: AspectRatio;
+    fps: number;
+    transitionType: TransitionType;
+    transitionDuration: number;
+    captionsEnabled: boolean;
+    slides: Array<{
+      title: string;
+      text: string;
+      notes?: string;
+      blob: Blob;
+      width: number;
+      height: number;
+      startSec: number;
+      durationSec: number;
+      annotations?: SlideAnnotationStroke[];
+    }>;
+    audioBlob: Blob;
+    audioDurationSec: number;
+    transcriptSegments?: TtsTimedSegment[];
+    audioName?: string;
   }) => Promise<Project>;
   regenerateSceneNarration: (params: {
     sceneId: string;
@@ -901,6 +929,64 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }));
     },
 
+    insertBlankSceneAt: (insertIndex, theme = 'white', durationSec = 6) => {
+      const proj = getActiveProjectFromState(get());
+      if (!proj) return;
+      const safeIdx = Math.max(0, Math.min(proj.scenes.length, insertIndex));
+      const sceneId = createId('scene');
+      const bgColor = theme === 'chalkboard' ? '#0F2A1D' : theme === 'ruled' ? '#FFFDF7' : '#FFFFFF';
+      const paperTheme =
+        theme === 'dot-grid'
+          ? 'spiral-dotgrid'
+          : theme === 'ruled'
+            ? 'spiral-lined'
+            : theme === 'graph'
+              ? 'study-spread'
+              : 'clean';
+      const newScene: Scene = {
+        id: sceneId,
+        title: theme === 'chalkboard' ? 'Chalkboard Slide' : 'Blank Whiteboard Slide',
+        order: safeIdx,
+        startTime: 0,
+        duration: roundTime(Math.max(2, durationSec)),
+        backgroundColor: bgColor,
+        transitionIn: { type: 'crossfade', duration: 0.35 },
+        paperTheme,
+      };
+      const rawScenes = [...proj.scenes];
+      rawScenes.splice(safeIdx, 0, newScene);
+      const nextScenes = recalculateSceneTimings(rawScenes).map((s, idx, arr) => ({
+        ...s,
+        slideNumber: idx + 1,
+        totalSlides: arr.length,
+      }));
+      const oldStarts = new Map(proj.scenes.map((s) => [s.id, s.startTime]));
+      const newStarts = new Map(nextScenes.map((s) => [s.id, s.startTime]));
+      const shiftedClips = proj.clips.map((c) => {
+        if (c.sceneId && oldStarts.has(c.sceneId) && newStarts.has(c.sceneId)) {
+          const delta = (newStarts.get(c.sceneId) ?? 0) - (oldStarts.get(c.sceneId) ?? 0);
+          return delta !== 0 ? { ...c, startTime: roundTime(Math.max(0, c.startTime + delta)) } : c;
+        }
+        return c;
+      });
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: nextScenes,
+        clips: shiftedClips,
+      }));
+      set({ activeSceneId: sceneId, selectedClipIds: [] });
+      get().pushToast('success', `Inserted blank ${theme} slide at position ${safeIdx + 1}.`);
+    },
+
+    updateSceneAnnotations: (sceneId, annotations) => {
+      commitProjectMutation((p) => ({
+        ...p,
+        scenes: p.scenes.map((s) =>
+          s.id === sceneId ? { ...s, annotations: annotations.length > 0 ? annotations : undefined } : s,
+        ),
+      }));
+    },
+
     relayoutScene: (sceneId, targetLayout) => {
       const proj = getActiveProjectFromState(get());
       if (!proj) return;
@@ -1033,6 +1119,205 @@ export const useEditorStore = create<EditorState>((set, get) => {
         future: [],
       }));
       get().pushToast('success', `Generated "${finalProject.name}" (${finalProject.scenes.length} slides) locally.`);
+      return finalProject;
+    },
+
+    createProjectFromSyncedDeck: async ({
+      name,
+      aspectRatio,
+      fps,
+      transitionType,
+      transitionDuration,
+      captionsEnabled,
+      slides,
+      audioBlob,
+      audioDurationSec,
+      transcriptSegments,
+      audioName,
+    }) => {
+      if (slides.length === 0) throw new Error('At least one slide is required.');
+      const baseProject = createEmptyProject({
+        name: name.trim() || 'Synced Presentation',
+        aspectRatio,
+        fps,
+        backgroundColor: '#0F172A',
+        resolutionScale: '1080p',
+      });
+      const cw = baseProject.settings.width;
+      const ch = baseProject.settings.height;
+
+      const audioAsset = await get().saveGeneratedAudioAsset(
+        audioBlob,
+        audioName || `${name.slice(0, 28)} Voice-Over`,
+        'narration',
+        audioDurationSec,
+      );
+
+      const createdAssetIds: string[] = [audioAsset.id];
+      const nextScenes: Scene[] = [];
+      const nextClips: Clip[] = [];
+      const safeSegs = transcriptSegments ?? [];
+
+      for (let i = 0; i < slides.length; i++) {
+        const sl = slides[i];
+        const imgSaved = await saveGeneratedImageBlobAsAsset(
+          sl.blob,
+          `Slide ${i + 1}: ${sl.title.slice(0, 26)}`,
+          sl.width || cw,
+          sl.height || ch,
+        );
+        createdAssetIds.push(imgSaved.asset.id);
+        set((s) => ({
+          assets: [imgSaved.asset, ...s.assets],
+          assetUrlMap: { ...s.assetUrlMap, [imgSaved.asset.id]: imgSaved.objectUrl },
+        }));
+
+        const sceneId = createId('scene');
+        const audioClipId = createId('clip');
+        const sceneDur = roundTime(Math.max(1.0, sl.durationSec));
+        const trimStart = roundTime(Math.max(0, Math.min(audioDurationSec - 0.1, sl.startSec)));
+
+        // Collect transcript text overlapping this slide for narration metadata / captions fallback
+        const slideSegs = safeSegs.filter(
+          (seg) => seg.endOffsetSec > trimStart + 0.05 && seg.startOffsetSec < trimStart + sceneDur - 0.05,
+        );
+        const slideScript = slideSegs.map((s) => s.text).join(' ').trim() || sl.notes?.trim() || sl.text?.trim() || sl.title;
+
+        nextScenes.push({
+          id: sceneId,
+          title: sl.title || `Slide ${i + 1}`,
+          order: i,
+          startTime: 0,
+          duration: sceneDur,
+          backgroundColor: '#0F172A',
+          transitionIn:
+            i === 0 || transitionType === 'none'
+              ? { type: 'none', duration: 0 }
+              : { type: transitionType, duration: Math.min(transitionDuration, Math.max(0.2, sceneDur * 0.25)) },
+          notes: sl.notes || sl.text || undefined,
+          slideNumber: i + 1,
+          totalSlides: slides.length,
+          narrationScript: slideScript,
+          narrationPauseAfter: 0,
+          narrationClipId: audioClipId,
+          annotations: sl.annotations && sl.annotations.length > 0 ? sl.annotations : undefined,
+        });
+
+        // Compute fit dimensions preserving aspect ratio cleanly on 1080p canvas
+        const imgAspect = (sl.width || cw) / Math.max(1, sl.height || ch);
+        const canvasAspect = cw / Math.max(1, ch);
+        let drawW = cw;
+        let drawH = ch;
+        if (imgAspect > canvasAspect) {
+          drawH = Math.round(cw / imgAspect);
+        } else {
+          drawW = Math.round(ch * imgAspect);
+        }
+
+        // Visual clip will be updated after recalculateSceneTimings sets exact startTime
+        nextClips.push({
+          id: createId('clip'),
+          trackId: 'V1',
+          sceneId,
+          type: 'image',
+          name: `Slide ${i + 1}: ${sl.title.slice(0, 26)}`,
+          startTime: 0,
+          duration: sceneDur,
+          trimStart: 0,
+          assetId: imgSaved.asset.id,
+          transform: {
+            x: cw / 2,
+            y: ch / 2,
+            width: drawW,
+            height: drawH,
+            scale: 1,
+            rotation: 0,
+            opacity: 1,
+            crop: { top: 0, right: 0, bottom: 0, left: 0 },
+          },
+          animation: { preset: 'none', duration: 0, easing: 'linear' },
+          effects: { ...DEFAULT_VISUAL_EFFECTS },
+          keyframes: [],
+          audio: { ...DEFAULT_AUDIO_SETTINGS, muted: true },
+        });
+
+        nextClips.push({
+          id: audioClipId,
+          trackId: 'A1',
+          sceneId,
+          type: 'audio',
+          name: `Voice-Over: Slide ${i + 1}`,
+          startTime: 0,
+          duration: sceneDur,
+          trimStart,
+          trimEnd: roundTime(Math.min(audioDurationSec, trimStart + sceneDur)),
+          assetId: audioAsset.id,
+          transform: {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            scale: 1,
+            rotation: 0,
+            opacity: 1,
+            crop: { top: 0, right: 0, bottom: 0, left: 0 },
+          },
+          animation: { preset: 'none', duration: 0, easing: 'linear' },
+          effects: { ...DEFAULT_VISUAL_EFFECTS },
+          keyframes: [],
+          audio: { ...DEFAULT_AUDIO_SETTINGS, volume: 1 },
+          ttsMeta: {
+            text: slideScript,
+            voiceId: 'human-recording',
+            engine: 'human-recording',
+            generatedAt: Date.now(),
+            segments: slideSegs.length > 0 ? slideSegs : undefined,
+          },
+        });
+      }
+
+      const syncedScenes = recalculateSceneTimings(nextScenes);
+      const startByScene = new Map(syncedScenes.map((s) => [s.id, s.startTime]));
+      const syncedClips = nextClips.map((c) => ({
+        ...c,
+        startTime: c.sceneId ? (startByScene.get(c.sceneId) ?? 0) : 0,
+      }));
+
+      const finalProject: Project = {
+        ...baseProject,
+        description: `Synced ${slides.length}-slide presentation with mastered human voice-over.`,
+        scenes: syncedScenes,
+        clips: syncedClips,
+        assetIds: createdAssetIds,
+        settings: {
+          ...baseProject.settings,
+          captions: {
+            enabled: captionsEnabled && safeSegs.length > 0,
+            position: 'bottom',
+            fontSize: 'md',
+            style: 'pill',
+          },
+        },
+      };
+
+      await saveProject(finalProject);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(ACTIVE_PROJECT_SESSION_KEY, finalProject.id);
+      }
+
+      const firstScene = finalProject.scenes[0];
+      set((s) => ({
+        projects: [finalProject, ...s.projects],
+        activeProjectId: finalProject.id,
+        editorMode: 'simple',
+        activeSceneId: firstScene?.id ?? null,
+        selectedClipIds: [],
+        currentFrame: 0,
+        isPlaying: false,
+        past: [],
+        future: [],
+      }));
+      get().pushToast('success', `Built "${finalProject.name}" (${slides.length} synced slides) — ready to export!`);
       return finalProject;
     },
 

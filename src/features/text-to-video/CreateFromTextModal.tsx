@@ -32,6 +32,7 @@ import {
 } from '../../types/project';
 import { SUBJECT_PALETTES } from '../../engine/subjectClassifier';
 import { extractTextFromDocumentFile } from '../../engine/pdfTextExtractor';
+import { ConfirmActionButton } from '../../components/ConfirmActionButton';
 import {
   generateDeckPlan,
   type ContentLanguage,
@@ -603,9 +604,22 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     <label htmlFor="text-to-video-content" className="text-xs font-bold text-slate-800">
                       Paste Lesson Notes, Textbook Chapters, Articles, or Lecture Notes
                     </label>
-                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                      {wordCount} words
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {wordCount} words
+                      </span>
+                      {(rawText.trim() || deckTitle.trim()) && (
+                        <ConfirmActionButton
+                          label="Clear"
+                          confirmLabel="Clear text?"
+                          onConfirm={() => {
+                            setRawText('');
+                            setDeckTitle('');
+                            setError(null);
+                          }}
+                        />
+                      )}
+                    </div>
                   </div>
                   <textarea
                     id="text-to-video-content"

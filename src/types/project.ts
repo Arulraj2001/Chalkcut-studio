@@ -272,7 +272,7 @@ export interface TtsTimedSegment {
 export interface TtsMetadata {
   text: string;
   voiceId: string;
-  engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
+  engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'human-recording';
   generatedAt: number;
   speakingSpeed?: number;
   /** Exact acoustic phrase timings captured during TTS synthesis for drift-free captions */
@@ -324,6 +324,43 @@ export interface Track {
   hidden: boolean;
 }
 
+export interface SlideAnnotationPoint {
+  x: number; // normalized 0..1 of slide width
+  y: number; // normalized 0..1 of slide height
+  t: number; // seconds relative to scene start
+}
+
+export type AnnotationTool =
+  | 'pen'
+  | 'highlighter'
+  | 'laser'
+  | 'arrow'
+  | 'rect'
+  | 'circle'
+  | 'underline';
+
+export interface SlideAnnotationStroke {
+  id: string;
+  tool: AnnotationTool;
+  color: string;
+  width: number; // relative px @ 1920w
+  opacity: number;
+  points: SlideAnnotationPoint[];
+  fadeAfterSec?: number; // used by laser pointer
+}
+
+export interface BrandKitSettings {
+  enabled: boolean;
+  channelName: string;
+  teacherName: string;
+  primaryColor: string;
+  accentColor: string;
+  logoDataUrl?: string;
+  watermarkPosition: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  watermarkOpacity: number;
+  defaultYoutubeFooter: string;
+}
+
 export interface Scene {
   id: string;
   title: string;
@@ -350,6 +387,7 @@ export interface Scene {
   mcqMeta?: McqQuestionItem;
   mcqThemeId?: McqThemeId;
   mcqTimerStyle?: 'ring' | 'bar';
+  annotations?: SlideAnnotationStroke[];
 }
 
 export type McqThemeId =
