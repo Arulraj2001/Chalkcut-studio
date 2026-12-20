@@ -22,6 +22,13 @@ import {
   stopBrowserSpeech,
   type TtsProgressEvent,
 } from '../../engine/piperTtsEngine';
+import {
+  KOKORO_VOICES,
+  previewKokoroVoice,
+  resolveKokoroVoice,
+  stopKokoroPreviewAudio,
+  synthesizeWithKokoro,
+} from '../../engine/kokoroTtsEngine';
 import { BUILT_IN_AUDIO_PRESETS, synthesizePresetAudio } from '../../engine/audioSynth';
 import { useActiveProject, useEditorStore } from '../../store/useEditorStore';
 import { framesToSeconds } from '../../engine/timelineMath';
@@ -40,6 +47,9 @@ export const AudioAndTtsPanel: React.FC = () => {
   const pushToast = useEditorStore((s) => s.pushToast);
 
   const [subTab, setSubTab] = useState<'tts' | 'enhance' | 'voices' | 'library'>('tts');
+  const [ttsProvider, setTtsProvider] = useState<'kokoro' | 'piper'>('kokoro');
+  const [kokoroVoiceId, setKokoroVoiceId] = useState<string>(KOKORO_VOICES[0].id);
+  const [kokoroSpeed, setKokoroSpeed] = useState<number>(1.0);
   const [narrationText, setNarrationText] = useState(
     'Welcome to this lesson. Today we explore how every visual step connects together clearly.',
   );
@@ -57,7 +67,7 @@ export const AudioAndTtsPanel: React.FC = () => {
     blob: Blob;
     url: string;
     duration: number;
-    engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'human-recording';
+    engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'kokoro-onnx' | 'human-recording';
     text: string;
     voiceId: string;
     segments?: TtsTimedSegment[];
@@ -69,6 +79,7 @@ export const AudioAndTtsPanel: React.FC = () => {
     void listInstalledVoiceIds().then(setInstalledVoices);
     return () => {
       stopBrowserSpeech();
+      stopKokoroPreviewAudio();
       if (generatedUrlRef.current) {
         URL.revokeObjectURL(generatedUrlRef.current);
       }
@@ -115,6 +126,33 @@ export const AudioAndTtsPanel: React.FC = () => {
     setGenerating(true);
     setWarning(null);
     try {
+      if (ttsProvider === 'kokoro') {
+        const result = await synthesizeWithKokoro(narrationText, {
+          voiceId: kokoroVoiceId,
+          speed: kokoroSpeed,
+          onProgress: (ev) =>
+            setProgressEvent({
+              phase: ev.phase === 'initializing' ? 'synthesizing' : ev.phase,
+              message: ev.message,
+              percent: ev.percent,
+            }),
+        });
+        if (generatedUrlRef.current) URL.revokeObjectURL(generatedUrlRef.current);
+        const url = URL.createObjectURL(result.blob);
+        generatedUrlRef.current = url;
+        setGeneratedAudio({
+          blob: result.blob,
+          url,
+          duration: result.duration,
+          engine: 'kokoro-onnx',
+          text: narrationText.trim(),
+          voiceId: kokoroVoiceId,
+          segments: result.segments,
+        });
+        pushToast('success', `Generated ${result.duration.toFixed(1)}s Kokoro-82M HD audio (${result.device.toUpperCase()}).`);
+        return;
+      }
+
       const result = await generatePiperNarration(narrationText, selectedVoiceId, setProgressEvent);
       if (generatedUrlRef.current) URL.revokeObjectURL(generatedUrlRef.current);
       const url = URL.createObjectURL(result.blob);
@@ -236,9 +274,77 @@ export const AudioAndTtsPanel: React.FC = () => {
       {/* VOICE ENHANCER TAB */}
       {subTab === 'enhance' && <VoiceEnhancerStudio />}
 
-      {/* PIPER TTS TAB */}
+      {/* TTS TAB (Kokoro-82M Free HD OR Local Piper / Indic-Tiny) */}
       {subTab === 'tts' && (
         <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setTtsProvider('kokoro')}
+              className={`min-h-[32px] rounded-md text-[11px] font-bold transition ${
+                ttsProvider === 'kokoro' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Kokoro-82M (Free HD)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTtsProvider('piper')}
+              className={`min-h-[32px] rounded-md text-[11px] font-bold transition ${
+                ttsProvider === 'piper' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Piper / Tamil Indic
+            </button>
+          </div>
+
+          {ttsProvider === 'kokoro' ? (() => {
+            const kVoice = resolveKokoroVoice(kokoroVoiceId);
+            return (
+              <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-emerald-950">Kokoro-82M · 100% Free Local</span>
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                    No Key · No Card
+                  </span>
+                </div>
+                <select
+                  aria-label="Kokoro HD Voice"
+                  value={kokoroVoiceId}
+                  onChange={(e) => setKokoroVoiceId(e.target.value)}
+                  className="w-full min-h-[38px] rounded-lg border border-emerald-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <optgroup label="US English (Female)">
+                    {KOKORO_VOICES.filter((v) => v.accent === 'US' && v.gender === 'female').map((v) => (
+                      <option key={v.id} value={v.id}>{v.label}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="US English (Male)">
+                    {KOKORO_VOICES.filter((v) => v.accent === 'US' && v.gender === 'male').map((v) => (
+                      <option key={v.id} value={v.id}>{v.label}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="UK English (Male & Female)">
+                    {KOKORO_VOICES.filter((v) => v.accent === 'UK').map((v) => (
+                      <option key={v.id} value={v.id}>{v.label}</option>
+                    ))}
+                  </optgroup>
+                </select>
+                <label className="block text-[10px] font-semibold text-slate-700">
+                  Pace: <span className="font-mono">{kokoroSpeed.toFixed(2)}×</span>
+                  <input
+                    type="range" min={0.7} max={1.5} step={0.05}
+                    value={kokoroSpeed}
+                    onChange={(e) => setKokoroSpeed(Number(e.target.value))}
+                    className="mt-1 w-full accent-emerald-600"
+                  />
+                </label>
+                <p className="text-[10px] text-emerald-900/80 leading-snug">
+                  {kVoice.notes} First run caches ~86 MB locally (WebGPU auto, WASM fallback). For <strong>Tamil / Hindi</strong> offline switch to <strong>Piper / Tamil Indic</strong>, or use our free Colab <strong>IndicF5</strong> notebook for voice cloning.
+                </p>
+              </div>
+            );
+          })() : (
           <div>
             <div className="flex items-center justify-between">
               <label htmlFor="tts-voice-select" className="block text-xs font-semibold text-slate-700">
@@ -301,6 +407,7 @@ export const AudioAndTtsPanel: React.FC = () => {
               <p className="mt-1 text-[11px] text-slate-500">{selectedVoiceSpec.notes}</p>
             )}
           </div>
+          )}
 
           <div>
             <div className="flex items-center justify-between">
@@ -356,6 +463,28 @@ export const AudioAndTtsPanel: React.FC = () => {
               onClick={() => {
                 setPreviewPlaying(true);
                 setMissingOsPreviewVoice(false);
+                if (ttsProvider === 'kokoro') {
+                  void previewKokoroVoice({
+                    voiceId: kokoroVoiceId,
+                    speed: kokoroSpeed,
+                    customText: narrationText.slice(0, 140),
+                    onProgress: (ev) =>
+                      setProgressEvent({
+                        phase: ev.phase === 'initializing' ? 'synthesizing' : ev.phase,
+                        message: ev.message,
+                        percent: ev.percent,
+                      }),
+                    onEnded: () => {
+                      setPreviewPlaying(false);
+                      setProgressEvent(null);
+                    },
+                  }).catch((err) => {
+                    setPreviewPlaying(false);
+                    setProgressEvent(null);
+                    setWarning(err instanceof Error ? err.message : 'Kokoro preview failed.');
+                  });
+                  return;
+                }
                 void previewVoiceSample({
                   voiceId: selectedVoiceId,
                   customText: narrationText,
@@ -386,6 +515,7 @@ export const AudioAndTtsPanel: React.FC = () => {
               type="button"
               onClick={() => {
                 stopBrowserSpeech();
+                stopKokoroPreviewAudio();
                 setPreviewPlaying(false);
               }}
               title="Stop voice preview"

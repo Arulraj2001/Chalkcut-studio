@@ -272,7 +272,7 @@ export interface TtsTimedSegment {
 export interface TtsMetadata {
   text: string;
   voiceId: string;
-  engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'human-recording';
+  engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'kokoro-onnx' | 'human-recording';
   generatedAt: number;
   speakingSpeed?: number;
   /** Exact acoustic phrase timings captured during TTS synthesis for drift-free captions */

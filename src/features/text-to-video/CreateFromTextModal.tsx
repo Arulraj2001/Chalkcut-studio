@@ -53,6 +53,13 @@ import {
   resolveVoiceModel,
   stopBrowserSpeech,
 } from '../../engine/piperTtsEngine';
+import {
+  KOKORO_VOICES,
+  previewKokoroVoice,
+  resolveKokoroVoice,
+  stopKokoroPreviewAudio,
+  synthesizeWithKokoro,
+} from '../../engine/kokoroTtsEngine';
 import { useEditorStore } from '../../store/useEditorStore';
 
 interface CreateFromTextModalProps {
@@ -150,7 +157,15 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
     }
   });
   const [useCloudTts, setUseCloudTts] = useState(false);
+  const [ttsProvider, setTtsProvider] = useState<'kokoro' | 'piper'>('kokoro');
+  const [kokoroVoiceId, setKokoroVoiceId] = useState<string>(KOKORO_VOICES[0].id);
   const [generateDiagrams, setGenerateDiagrams] = useState(false);
+
+  useEffect(() => {
+    if (language !== 'en' && ttsProvider === 'kokoro') {
+      setTtsProvider('piper');
+    }
+  }, [language, ttsProvider]);
 
   const [extractingFile, setExtractingFile] = useState(false);
   const [generatingPlan, setGeneratingPlan] = useState(false);
@@ -409,6 +424,33 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     : slide.warningNote
                       ? 'warning'
                       : 'concept';
+
+          if (ttsProvider === 'kokoro' && language === 'en') {
+            const kRes = await synthesizeWithKokoro(
+              slide.narrationScript || slide.title,
+              {
+                voiceId: kokoroVoiceId,
+                speed: speakingSpeed,
+                onProgress: (ev) => {
+                  if (!cancelAudioRef.current) {
+                    setStatusMessage(`Slide ${i + 1}/${deckPlan.slides.length}: ${ev.message}`);
+                  }
+                },
+              },
+            );
+            if (cancelAudioRef.current) return;
+            narrations.push({
+              sceneIndex: i,
+              blob: kRes.blob,
+              duration: kRes.duration,
+              engine: 'kokoro-onnx',
+              voiceId: kokoroVoiceId,
+              speakingSpeed,
+              text: slide.narrationScript || slide.title,
+              segments: kRes.segments,
+            });
+            continue;
+          }
 
           const res = await generatePiperNarration(
             slide.narrationScript || slide.title,
@@ -827,6 +869,85 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                     </div>
                   </div>
 
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-0.5">
+                      <button
+                        type="button"
+                        disabled={language !== 'en'}
+                        onClick={() => setTtsProvider('kokoro')}
+                        title={language !== 'en' ? 'Kokoro-82M supports English; use Piper / Indic-Tiny for Hindi/Tamil' : '100% Free HD Local Voice'}
+                        className={`min-h-[30px] rounded-md text-[11px] font-bold transition disabled:opacity-45 ${
+                          ttsProvider === 'kokoro' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Kokoro-82M (Free HD)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTtsProvider('piper')}
+                        className={`min-h-[30px] rounded-md text-[11px] font-bold transition ${
+                          ttsProvider === 'piper' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Piper / Tamil Indic
+                      </button>
+                    </div>
+
+                    {ttsProvider === 'kokoro' && language === 'en' ? (() => {
+                      const kVoice = resolveKokoroVoice(kokoroVoiceId);
+                      return (
+                        <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-emerald-950">Kokoro-82M Local HD</span>
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              No Key · Free
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              aria-label="Kokoro HD Voice"
+                              value={kokoroVoiceId}
+                              onChange={(e) => setKokoroVoiceId(e.target.value)}
+                              className="flex-1 min-h-[34px] rounded-lg border border-emerald-200 bg-white px-2 text-xs"
+                            >
+                              {KOKORO_VOICES.map((v) => (
+                                <option key={v.id} value={v.id}>{v.label}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              aria-label="Preview Kokoro voice"
+                              onClick={() => {
+                                if (previewingVoice) {
+                                  stopKokoroPreviewAudio();
+                                  setPreviewingVoice(false);
+                                  return;
+                                }
+                                setPreviewingVoice(true);
+                                setPreviewHint('Loading Kokoro-82M (~86 MB cached once)...');
+                                void previewKokoroVoice({
+                                  voiceId: kokoroVoiceId,
+                                  speed: speakingSpeed,
+                                  onProgress: (ev) => setPreviewHint(ev.message),
+                                  onEnded: () => {
+                                    setPreviewingVoice(false);
+                                    setPreviewHint(null);
+                                  },
+                                }).catch((err) => {
+                                  setPreviewingVoice(false);
+                                  setPreviewHint(err instanceof Error ? err.message : 'Kokoro preview failed.');
+                                });
+                              }}
+                              className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50"
+                            >
+                              {previewingVoice ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-emerald-900/80">{kVoice.notes}</p>
+                          {previewHint && <p className="text-[10px] text-emerald-900">{previewHint}</p>}
+                        </div>
+                      );
+                    })() : (
                   <div>
                     <div className="flex items-center justify-between">
                       <label htmlFor="ttv-voice" className="block text-[11px] font-medium text-slate-600">
@@ -952,6 +1073,8 @@ export const CreateFromTextModal: React.FC<CreateFromTextModalProps> = ({ open, 
                           </button>
                         )}
                       </div>
+                    )}
+                  </div>
                     )}
                   </div>
 

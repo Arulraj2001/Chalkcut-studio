@@ -975,7 +975,7 @@ export interface SynthesizedMcqSceneAudio {
   stageDurations: McqStageDurations;
   narrationBlob?: Blob;
   narrationDuration: number;
-  narrationEngine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
+  narrationEngine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'kokoro-onnx';
   narrationSegments?: TtsTimedSegment[];
   countdownBlob?: Blob;
   countdownDuration: number;

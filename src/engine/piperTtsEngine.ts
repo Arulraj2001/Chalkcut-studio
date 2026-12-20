@@ -1349,7 +1349,7 @@ export async function generatePiperNarration(
 ): Promise<{
   blob: Blob;
   duration: number;
-  engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts';
+  engine: 'piper-onnx' | 'synthesized-fallback' | 'gemini-cloud-tts' | 'kokoro-onnx';
   segments: TtsTimedSegment[];
   warning?: string;
 }> {
